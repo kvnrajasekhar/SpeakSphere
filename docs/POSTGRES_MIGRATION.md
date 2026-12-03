@@ -1,6 +1,6 @@
-# PostgreSQL setup and migration
+# PostgreSQL setup
 
-The application migration has recorded local verification. Select it with `DATABASE_BACKEND=postgres` and a configured `DATABASE_URL`. The backend is chosen at process startup, and connection failures remain on that backend. The current default is `postgres`.
+The existing PostgreSQL adapter has recorded local verification. The updated fresh-install schema still requires database verification. Select the adapter with `DATABASE_BACKEND=postgres` and a configured `DATABASE_URL`. The backend is chosen at process startup, and connection failures remain on that backend. The current default is `postgres`.
 
 The SQL adapter reuses the canonical validator, exact-money calculations, catalog matching, and journal planning. Supported posting intents remain sale, repayment, and stock addition.
 
@@ -12,9 +12,10 @@ Use PostgreSQL 17+ and [models/postgres_schema.sql](../models/postgres_schema.sq
 psql -v ON_ERROR_STOP=1 -f models/postgres_schema.sql
 ```
 
-The script is fresh-install DDL. Existing databases need a separately reviewed migration before this file is applied.
-
-Do not run a migration against production until the target database, runtime grants, and migration result have been reviewed. Migrations are not applied automatically at startup.
+The script defines the complete schema directly, including product variants,
+Google subject identity, phone onboarding compatibility tables, and durable
+invoice events. No separate onboarding migration is needed. Run it only against
+an empty database. It does not upgrade an existing database or install at startup.
 
 For an application role named `speaksphere_app`, the administrator grants:
 
@@ -24,6 +25,17 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO speaksphe
 ```
 
 Keep schema ownership, DDL, superuser, `BYPASSRLS`, and `TRUNCATE` privileges with administration. Runtime connections set `app.merchant_id` to the merchant UUID resolved from trusted identity. SQL table relationships and operations remain merchant-scoped.
+
+A PDF worker must claim `committed_events` rows with a short lease, use the unique
+`(merchant_id, invoice_id, event_type)` key to avoid duplicate work, and set
+`invoice_artifacts` to `GENERATED` only after storing the file. The trigger
+queues an event and a pending artifact in the invoice transaction. It does not
+publish to Pub/Sub by itself.
+
+Bind `google_sub` only from a verified Google ID token; never derive it from
+email. It remains nullable so development identities can use the same schema.
+The old phone lookup policy and onboarding tables remain during the application
+transition. Remove them after all callers have moved to verified Google identity.
 
 ## Configure the application
 

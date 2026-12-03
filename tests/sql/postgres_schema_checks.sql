@@ -22,6 +22,12 @@ END $$;
 INSERT INTO merchants(id,phone_e164,business_name,is_approved) VALUES
 ('11111111-1111-1111-1111-111111111111','+918001111111','Merchant A',true),
 ('22222222-2222-2222-2222-222222222222','+919002222222','Merchant B',true);
+SELECT pg_temp.assert_ok((SELECT count(*)=2 FROM pg_policies WHERE schemaname=current_schema()
+    AND policyname='onboarding_phone_scope' AND tablename IN
+    ('merchant_onboarding_sessions','merchant_onboarding_events')),
+    'main schema includes onboarding RLS');
+SELECT pg_temp.assert_ok((SELECT to_regclass('onboarding_events_expiry_idx') IS NOT NULL),
+    'main schema includes onboarding expiry index');
 INSERT INTO parties(id,merchant_id,display_name) VALUES
 ('33333333-3333-3333-3333-333333333333','11111111-1111-1111-1111-111111111111','Raju');
 INSERT INTO products(id,merchant_id,sku_code,product_name,unit) VALUES
@@ -132,6 +138,8 @@ SELECT pg_temp.expect_error('INSERT INTO parties(merchant_id,display_name) VALUE
     'row-level security','phone B cannot write phone A records');
 SELECT set_config('app.merchant_id','',false);
 SELECT pg_temp.assert_ok((SELECT count(*)=0 FROM products),'missing tenant fails closed');
+SELECT pg_temp.assert_ok((SELECT count(*)=0 FROM product_variants),'missing tenant hides variants');
+SELECT pg_temp.assert_ok((SELECT count(*)=0 FROM committed_events),'missing tenant hides invoice events');
 RESET ROLE;
 
 SELECT pg_temp.expect_error(format('INSERT INTO confirmations(merchant_id,candidate_id,source_message_id,request_id,action,actor_phone,candidate_revision,expected_snapshot_sha256) SELECT merchant_id,id,source_message_id,''premature'',''CONFIRM'',''+918001111111'',revision,snapshot_sha256 FROM transaction_candidates WHERE id=%L',:'review_id'),
@@ -156,3 +164,50 @@ UPDATE transaction_candidates SET posting_status='CANCELLED' WHERE id=:'review_i
 UPDATE conversations SET active_candidate_id=NULL,candidate_revision=NULL,expires_at=NULL,latest_question=NULL,missing_fields='[]';
 COMMIT;
 SELECT pg_temp.assert_ok((SELECT count(*)=0 FROM transactions WHERE candidate_id=:'review_id'),'cancel produces zero transactions');
+
+-- Dashboard schema: legacy product writers receive default variants.
+SELECT pg_temp.assert_ok((SELECT count(*)=2 FROM product_variants),'new products have default variants');
+SELECT pg_temp.assert_ok((SELECT count(*)=1 FROM transaction_items WHERE product_id IS NOT NULL AND variant_id IS NOT NULL),'sale item has variant');
+SELECT pg_temp.assert_ok((SELECT count(*)=2 FROM inventory_movements WHERE variant_id IS NOT NULL),'legacy movements have variants');
+SELECT pg_temp.assert_ok((SELECT quantity_on_hand=190 FROM variant_inventory_balances
+    WHERE product_id='44444444-4444-4444-4444-444444444444'),'variant stock matches legacy stock');
+INSERT INTO product_variants(merchant_id,product_id,variant_code,label,unit,default_unit_price)
+VALUES('11111111-1111-1111-1111-111111111111','44444444-4444-4444-4444-444444444444',
+    'HEAVY','Heavy Cotton Shirt','pieces',850);
+SELECT pg_temp.assert_ok((SELECT quantity_on_hand=0 FROM variant_inventory_balances
+    WHERE merchant_id='11111111-1111-1111-1111-111111111111' AND variant_id=(
+    SELECT id FROM product_variants WHERE variant_code='HEAVY')),'new variant starts at zero');
+SELECT pg_temp.expect_error($sql$INSERT INTO product_variants(merchant_id,product_id,variant_code,label,unit)
+    VALUES('22222222-2222-2222-2222-222222222222','44444444-4444-4444-4444-444444444444',
+    'CROSS','Wrong tenant','pieces')$sql$,'foreign key','cross-tenant variant blocked');
+SELECT pg_temp.post('SALE_INVOICE',200,40000,40000,0);
+SELECT pg_temp.assert_ok((SELECT quantity_on_hand=-10 FROM variant_inventory_balances
+    WHERE product_id='44444444-4444-4444-4444-444444444444' AND variant_id=(
+    SELECT id FROM product_variants WHERE product_id='44444444-4444-4444-4444-444444444444'
+    AND variant_code='DEFAULT')),'negative variant stock is derivable');
+SELECT pg_temp.assert_ok((SELECT count(*)=1 FROM committed_events),'invoice has durable event');
+SELECT pg_temp.assert_ok((SELECT count(*)=1 FROM invoice_artifacts WHERE generation_status='PENDING'),
+    'invoice artifact is pending');
+INSERT INTO merchants(id,google_sub,business_name,is_approved)
+VALUES('66666666-6666-6666-6666-666666666666','google-sub-test','No Phone Shop',true);
+SELECT pg_temp.assert_ok((SELECT phone_e164 IS NULL FROM merchants WHERE google_sub='google-sub-test'),
+    'Google merchant can omit phone');
+SELECT pg_temp.expect_error($sql$INSERT INTO merchants(google_sub,business_name,is_approved)
+    VALUES('google-sub-test','Duplicate',true)$sql$,'unique constraint','Google subject is unique');
+BEGIN;
+INSERT INTO workflow_messages(merchant_id,actor_merchant_id,source_channel,external_message_id,message_type)
+VALUES('66666666-6666-6666-6666-666666666666','66666666-6666-6666-6666-666666666666',
+    'DASHBOARD','google-cancel','review') RETURNING id AS google_message_id \gset
+INSERT INTO transaction_candidates(merchant_id,source_message_id,original_extraction,extracted_snapshot,expires_at)
+VALUES('66666666-6666-6666-6666-666666666666',:'google_message_id',
+    '{"schema_version":"1.1","transaction_type":"sale","validation_status":"NEEDS_REVIEW","missing_fields":[]}',
+    '{"schema_version":"1.1","transaction_type":"sale","validation_status":"NEEDS_REVIEW","missing_fields":[]}',
+    now()+interval '30 minutes') RETURNING id AS google_candidate_id \gset
+INSERT INTO confirmations(merchant_id,candidate_id,source_message_id,request_id,action,
+    actor_merchant_id,candidate_revision,expected_snapshot_sha256)
+SELECT merchant_id,id,source_message_id,'google-cancel','CANCEL',merchant_id,revision,snapshot_sha256
+FROM transaction_candidates WHERE id=:'google_candidate_id';
+UPDATE transaction_candidates SET posting_status='CANCELLED' WHERE id=:'google_candidate_id';
+COMMIT;
+SELECT pg_temp.assert_ok((SELECT count(*)=1 FROM confirmations WHERE actor_merchant_id=
+    '66666666-6666-6666-6666-666666666666'),'phone-free dashboard actor can cancel');

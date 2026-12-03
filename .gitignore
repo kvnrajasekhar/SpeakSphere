@@ -57,4 +57,4 @@ dashboard/.env.local
 .pytest_cache/
 .coverage
 htmlcov/
-
+TASK_LOG.md

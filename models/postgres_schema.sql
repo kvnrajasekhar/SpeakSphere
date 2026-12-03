@@ -1,12 +1,12 @@
--- SpeakSphere phone-based MVP, PostgreSQL 17+, fresh-install schema.
+-- SpeakSphere PostgreSQL 17+ fresh-install schema.
 -- Apply once to an EMPTY database with psql -v ON_ERROR_STOP=1 -f postgres_schema.sql.
--- Schema installation only. The current application still uses Firestore until its
--- persistence adapter is migrated. Never enable both databases for ledger writes.
+-- Schema installation only. Never enable Firestore and PostgreSQL as concurrent
+-- writers of the same financial ledger.
 -- Use a dedicated migration owner. The application role must not own these tables,
 -- bypass RLS, disable triggers, or have TRUNCATE/DDL privileges.
 -- Every application transaction must SET LOCAL app.merchant_id to the UUID resolved
--- from the authenticated approved phone/session. Never accept this value from JSON.
--- Transport HMAC/session verification and Schema 1.1 deterministic validation stay
+-- from a verified identity or development session. Never accept this value from JSON.
+-- Authentication/session verification and Schema 1.1 deterministic validation stay
 -- in the application. DB constraints supplement those checks.
 
 BEGIN;
@@ -15,7 +15,8 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE TABLE merchants (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     legacy_firestore_id text UNIQUE,
-    phone_e164 text NOT NULL UNIQUE CHECK (phone_e164 ~ '^\+[1-9][0-9]{7,14}$'),
+    phone_e164 text UNIQUE CHECK (phone_e164 ~ '^\+[1-9][0-9]{7,14}$'),
+    google_sub text UNIQUE CHECK (google_sub IS NULL OR btrim(google_sub) <> ''),
     is_approved boolean NOT NULL DEFAULT false,
     business_name text NOT NULL CHECK (btrim(business_name) <> ''),
     owner_name text,
@@ -93,13 +94,32 @@ CREATE TABLE products (
     UNIQUE (merchant_id, legacy_firestore_id)
 );
 
+CREATE TABLE product_variants (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    merchant_id uuid NOT NULL REFERENCES merchants(id),
+    product_id uuid NOT NULL,
+    variant_code text NOT NULL CHECK (btrim(variant_code) <> ''),
+    label text NOT NULL CHECK (btrim(label) <> ''),
+    aliases text[] NOT NULL DEFAULT '{}',
+    unit text NOT NULL CHECK (btrim(unit) <> ''),
+    default_unit_price numeric(18,2) CHECK (default_unit_price >= 0),
+    unit_cost numeric(18,2) CHECK (unit_cost >= 0),
+    is_active boolean NOT NULL DEFAULT true,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (merchant_id,product_id) REFERENCES products(merchant_id,id),
+    UNIQUE (merchant_id,id),
+    UNIQUE (merchant_id,id,product_id),
+    UNIQUE (merchant_id,product_id,variant_code)
+);
+
 -- All channels share non-null source IDs, so retry uniqueness also covers dashboard.
 -- Store only this sender's source payload when a webhook contains multiple senders.
 CREATE TABLE workflow_messages (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     merchant_id uuid NOT NULL REFERENCES merchants(id),
-    sender_phone text NOT NULL,
-    source_channel text NOT NULL CHECK (source_channel IN ('WHATSAPP','DASHBOARD','ADMIN')),
+    sender_phone text,
+    actor_merchant_id uuid REFERENCES merchants(id),
+    source_channel text NOT NULL CHECK (source_channel IN ('WHATSAPP','DASHBOARD','VOICE','ADMIN')),
     external_message_id text NOT NULL CHECK (btrim(external_message_id) <> ''),
     message_type text NOT NULL,
     message_text text,
@@ -112,6 +132,8 @@ CREATE TABLE workflow_messages (
     response_payload jsonb,
     processed_at timestamptz,
     FOREIGN KEY (merchant_id, sender_phone) REFERENCES merchants(id, phone_e164),
+    CHECK (actor_merchant_id IS NULL OR actor_merchant_id=merchant_id),
+    CHECK (sender_phone IS NOT NULL OR actor_merchant_id IS NOT NULL),
     UNIQUE (merchant_id, id),
     UNIQUE (merchant_id, source_channel, external_message_id)
 );
@@ -134,10 +156,12 @@ CREATE TABLE transaction_candidates (
     review_resolved boolean NOT NULL DEFAULT false,
     latest_review_note text,
     reviewed_by_phone text,
+    reviewed_by_merchant_id uuid REFERENCES merchants(id),
     expires_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     FOREIGN KEY (merchant_id, source_message_id) REFERENCES workflow_messages(merchant_id,id),
     FOREIGN KEY (merchant_id, reviewed_by_phone) REFERENCES merchants(id,phone_e164),
+    CHECK (reviewed_by_merchant_id IS NULL OR reviewed_by_merchant_id=merchant_id),
     UNIQUE (merchant_id,id),
     UNIQUE (merchant_id,source_message_id,candidate_index),
     UNIQUE (merchant_id,legacy_firestore_id),
@@ -156,18 +180,21 @@ CREATE TABLE candidate_reviews (
     to_revision bigint NOT NULL,
     previous_snapshot jsonb NOT NULL,
     corrected_snapshot jsonb NOT NULL,
-    reviewed_by_phone text NOT NULL,
+    reviewed_by_phone text,
+    reviewed_by_merchant_id uuid REFERENCES merchants(id),
     review_note text NOT NULL CHECK (btrim(review_note) <> ''),
     reviewed_at timestamptz NOT NULL DEFAULT now(),
     FOREIGN KEY (merchant_id,candidate_id) REFERENCES transaction_candidates(merchant_id,id),
     FOREIGN KEY (merchant_id,reviewed_by_phone) REFERENCES merchants(id,phone_e164),
+    CHECK (reviewed_by_merchant_id IS NULL OR reviewed_by_merchant_id=merchant_id),
+    CHECK (reviewed_by_phone IS NOT NULL OR reviewed_by_merchant_id IS NOT NULL),
     UNIQUE (merchant_id,candidate_id,to_revision),
     CHECK (to_revision = from_revision + 1)
 );
 
 CREATE TABLE conversations (
     merchant_id uuid PRIMARY KEY REFERENCES merchants(id),
-    sender_phone text NOT NULL UNIQUE,
+    sender_phone text UNIQUE,
     active_candidate_id uuid,
     candidate_revision bigint,
     latest_question text,
@@ -192,13 +219,16 @@ CREATE TABLE confirmations (
     source_message_id uuid NOT NULL,
     request_id text NOT NULL CHECK (btrim(request_id) <> ''),
     action text NOT NULL CHECK (action IN ('CONFIRM','CANCEL')),
-    actor_phone text NOT NULL,
+    actor_phone text,
+    actor_merchant_id uuid REFERENCES merchants(id),
     candidate_revision bigint NOT NULL,
     expected_snapshot_sha256 text NOT NULL CHECK (expected_snapshot_sha256 ~ '^[0-9a-f]{64}$'),
     created_at timestamptz NOT NULL DEFAULT now(),
     FOREIGN KEY (merchant_id,candidate_id) REFERENCES transaction_candidates(merchant_id,id),
     FOREIGN KEY (merchant_id,source_message_id) REFERENCES workflow_messages(merchant_id,id),
     FOREIGN KEY (merchant_id,actor_phone) REFERENCES merchants(id,phone_e164),
+    CHECK (actor_merchant_id IS NULL OR actor_merchant_id=merchant_id),
+    CHECK (actor_phone IS NOT NULL OR actor_merchant_id IS NOT NULL),
     UNIQUE (merchant_id,id),
     UNIQUE (merchant_id,candidate_id),
     UNIQUE (merchant_id,request_id),
@@ -254,13 +284,16 @@ CREATE TABLE transaction_items (
     merchant_id uuid NOT NULL REFERENCES merchants(id),
     transaction_id uuid NOT NULL,
     product_id uuid,
+    variant_id uuid,
     item_description text NOT NULL,
     quantity numeric(18,3) NOT NULL CHECK (quantity > 0),
     unit text NOT NULL CHECK (btrim(unit) <> ''),
     unit_price numeric(18,2) NOT NULL CHECK (unit_price >= 0),
     line_total numeric(18,2) GENERATED ALWAYS AS (round(quantity * unit_price,2)) STORED,
     FOREIGN KEY (merchant_id,transaction_id) REFERENCES transactions(merchant_id,id),
-    FOREIGN KEY (merchant_id,product_id) REFERENCES products(merchant_id,id)
+    FOREIGN KEY (merchant_id,product_id) REFERENCES products(merchant_id,id),
+    FOREIGN KEY (merchant_id,variant_id,product_id) REFERENCES product_variants(merchant_id,id,product_id),
+    CHECK ((product_id IS NULL) = (variant_id IS NULL))
 );
 
 -- Credit is a receivable/payable entry, never a cash collection or payment method.
@@ -297,13 +330,15 @@ CREATE TABLE inventory_movements (
     merchant_id uuid NOT NULL REFERENCES merchants(id),
     transaction_id uuid NOT NULL,
     product_id uuid NOT NULL,
+    variant_id uuid NOT NULL,
     movement_type text NOT NULL CHECK (movement_type IN ('OPENING_STOCK','PRODUCTION_ADD','SALE_DEDUCT',
         'PURCHASE_ADD','RETURN_ADD','ADJUSTMENT')),
     quantity_delta numeric(18,3) NOT NULL CHECK (quantity_delta <> 0),
     created_at timestamptz NOT NULL DEFAULT now(),
     FOREIGN KEY (merchant_id,transaction_id) REFERENCES transactions(merchant_id,id),
     FOREIGN KEY (merchant_id,product_id) REFERENCES products(merchant_id,id),
-    UNIQUE (merchant_id,transaction_id,product_id),
+    FOREIGN KEY (merchant_id,variant_id,product_id) REFERENCES product_variants(merchant_id,id,product_id),
+    UNIQUE (merchant_id,transaction_id,variant_id),
     CHECK ((movement_type <> 'SALE_DEDUCT' OR quantity_delta < 0)
         AND (movement_type NOT IN ('PRODUCTION_ADD','PURCHASE_ADD','RETURN_ADD') OR quantity_delta > 0))
 );
@@ -376,6 +411,23 @@ CREATE TABLE invoice_artifacts (
     CHECK (generation_status <> 'GENERATED' OR (storage_key IS NOT NULL AND sha256_hash IS NOT NULL AND generated_at IS NOT NULL))
 );
 
+CREATE TABLE committed_events (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    merchant_id uuid NOT NULL REFERENCES merchants(id),
+    invoice_id uuid NOT NULL,
+    event_type text NOT NULL DEFAULT 'INVOICE_PDF_REQUESTED'
+        CHECK (event_type='INVOICE_PDF_REQUESTED'),
+    status text NOT NULL DEFAULT 'PENDING'
+        CHECK (status IN ('PENDING','PROCESSING','DONE','FAILED')),
+    attempt_count integer NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+    available_at timestamptz NOT NULL DEFAULT now(),
+    lease_until timestamptz,
+    last_error_code text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (merchant_id,invoice_id) REFERENCES invoices(merchant_id,id),
+    UNIQUE (merchant_id,invoice_id,event_type)
+);
+
 CREATE TABLE idempotency_keys (
     merchant_id uuid NOT NULL REFERENCES merchants(id),
     operation text NOT NULL,
@@ -394,6 +446,13 @@ SELECT p.merchant_id,p.id AS product_id,coalesce(sum(m.quantity_delta),0)::numer
 FROM products p LEFT JOIN inventory_movements m ON m.merchant_id=p.merchant_id AND m.product_id=p.id
 GROUP BY p.merchant_id,p.id;
 
+CREATE VIEW variant_inventory_balances WITH (security_invoker=true) AS
+SELECT v.merchant_id,v.product_id,v.id AS variant_id,
+    coalesce(sum(m.quantity_delta),0)::numeric(18,3) AS quantity_on_hand
+FROM product_variants v LEFT JOIN inventory_movements m
+    ON m.merchant_id=v.merchant_id AND m.variant_id=v.id
+GROUP BY v.merchant_id,v.product_id,v.id;
+
 CREATE VIEW party_balances WITH (security_invoker=true) AS
 SELECT p.merchant_id,p.id AS party_id,
     coalesce(sum(m.amount_delta) FILTER (WHERE m.balance_type='RECEIVABLE'),0)::numeric(18,2) AS udhaar_balance,
@@ -407,6 +466,11 @@ CREATE INDEX candidates_pending_idx ON transaction_candidates(merchant_id,postin
 CREATE INDEX transactions_business_date_idx ON transactions(merchant_id,business_date DESC);
 CREATE INDEX payments_transaction_idx ON payments(merchant_id,transaction_id);
 CREATE INDEX inventory_product_idx ON inventory_movements(merchant_id,product_id);
+CREATE INDEX inventory_variant_idx ON inventory_movements(merchant_id,variant_id);
+CREATE INDEX variants_product_idx ON product_variants(merchant_id,product_id);
+CREATE INDEX variants_aliases_idx ON product_variants USING gin(aliases);
+CREATE INDEX committed_events_ready_idx ON committed_events(available_at,id)
+    WHERE status IN ('PENDING','FAILED');
 CREATE INDEX balances_party_idx ON party_balance_movements(merchant_id,party_id);
 CREATE INDEX items_transaction_idx ON transaction_items(merchant_id,transaction_id);
 CREATE INDEX journal_lines_entry_idx ON journal_lines(merchant_id,journal_entry_id);
@@ -417,6 +481,29 @@ CREATE FUNCTION reject_financial_mutation() RETURNS trigger LANGUAGE plpgsql AS 
 BEGIN
     RAISE EXCEPTION 'Committed records are immutable; create an explicit reversal';
 END $$;
+
+-- shortcut: product-only writers use DEFAULT; remove after callers send variant_id.
+CREATE FUNCTION create_default_variant() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO product_variants(merchant_id,product_id,variant_code,label,unit,default_unit_price)
+    VALUES(NEW.merchant_id,NEW.id,'DEFAULT',NEW.product_name,NEW.unit,NEW.default_unit_price);
+    RETURN NEW;
+END $$;
+CREATE TRIGGER product_default_variant AFTER INSERT ON products
+    FOR EACH ROW EXECUTE FUNCTION create_default_variant();
+
+CREATE FUNCTION fill_legacy_variant() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.product_id IS NOT NULL AND NEW.variant_id IS NULL THEN
+        SELECT id INTO NEW.variant_id FROM product_variants
+        WHERE merchant_id=NEW.merchant_id AND product_id=NEW.product_id AND variant_code='DEFAULT';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER item_default_variant BEFORE INSERT ON transaction_items
+    FOR EACH ROW EXECUTE FUNCTION fill_legacy_variant();
+CREATE TRIGGER movement_default_variant BEFORE INSERT ON inventory_movements
+    FOR EACH ROW EXECUTE FUNCTION fill_legacy_variant();
 
 CREATE FUNCTION guard_candidate() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -441,14 +528,14 @@ BEGIN
         RAISE EXCEPTION 'Candidate ownership, source, original extraction and expiry are immutable';
     END IF;
     IF NEW.extracted_snapshot IS DISTINCT FROM OLD.extracted_snapshot THEN
-        IF NEW.revision <> OLD.revision+1 OR NEW.reviewed_by_phone IS NULL
+        IF NEW.revision <> OLD.revision+1 OR (NEW.reviewed_by_phone IS NULL AND NEW.reviewed_by_merchant_id IS NULL)
            OR coalesce(btrim(NEW.latest_review_note),'')='' OR OLD.expires_at <= statement_timestamp() THEN
             RAISE EXCEPTION 'Review requires next revision, authorized actor, note and unexpired candidate';
         END IF;
         INSERT INTO candidate_reviews(merchant_id,candidate_id,from_revision,to_revision,
-            previous_snapshot,corrected_snapshot,reviewed_by_phone,review_note)
+            previous_snapshot,corrected_snapshot,reviewed_by_phone,reviewed_by_merchant_id,review_note)
         VALUES(OLD.merchant_id,OLD.id,OLD.revision,NEW.revision,OLD.extracted_snapshot,
-            NEW.extracted_snapshot,NEW.reviewed_by_phone,NEW.latest_review_note);
+            NEW.extracted_snapshot,NEW.reviewed_by_phone,NEW.reviewed_by_merchant_id,NEW.latest_review_note);
         NEW.review_resolved := NEW.extracted_snapshot->>'validation_status'='ACCEPTED'
             AND NOT coalesce((NEW.extracted_snapshot->>'needs_clarification')::boolean,true)
             AND NOT coalesce((NEW.extracted_snapshot->>'requires_review')::boolean,true)
@@ -462,16 +549,19 @@ CREATE TRIGGER candidate_guard BEFORE INSERT OR UPDATE OR DELETE ON transaction_
 FOR EACH ROW EXECUTE FUNCTION guard_candidate();
 
 CREATE FUNCTION guard_confirmation() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE c transaction_candidates; sender text;
+DECLARE c transaction_candidates; source workflow_messages;
 BEGIN
     SELECT * INTO STRICT c FROM transaction_candidates
         WHERE merchant_id=NEW.merchant_id AND id=NEW.candidate_id FOR UPDATE;
-    IF NOT EXISTS(SELECT 1 FROM merchants WHERE id=NEW.merchant_id AND phone_e164=NEW.actor_phone AND is_approved) THEN
-        RAISE EXCEPTION 'Phone is not approved for this merchant';
+    IF NOT EXISTS(SELECT 1 FROM merchants WHERE id=NEW.merchant_id AND is_approved
+        AND (phone_e164=NEW.actor_phone OR id=NEW.actor_merchant_id)) THEN
+        RAISE EXCEPTION 'Actor is not approved for this merchant';
     END IF;
-    SELECT sender_phone INTO STRICT sender FROM workflow_messages
+    SELECT * INTO STRICT source FROM workflow_messages
         WHERE merchant_id=NEW.merchant_id AND id=NEW.source_message_id;
-    IF sender <> NEW.actor_phone OR c.revision <> NEW.candidate_revision
+    IF (NEW.actor_phone IS NOT NULL AND source.sender_phone IS DISTINCT FROM NEW.actor_phone)
+       OR (NEW.actor_merchant_id IS NOT NULL AND source.actor_merchant_id IS DISTINCT FROM NEW.actor_merchant_id)
+       OR c.revision <> NEW.candidate_revision
        OR c.snapshot_sha256 <> NEW.expected_snapshot_sha256
        OR c.expires_at <= statement_timestamp()
        OR c.posting_status NOT IN ('NEEDS_REVIEW','PENDING_CONFIRMATION') THEN
@@ -615,6 +705,18 @@ BEGIN
 END $$;
 CREATE TRIGGER invoice_guard BEFORE INSERT ON invoices FOR EACH ROW EXECUTE FUNCTION guard_invoice();
 
+CREATE FUNCTION queue_invoice_pdf() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO invoice_artifacts(merchant_id,invoice_id,template_version)
+    VALUES(NEW.merchant_id,NEW.id,'basic_v1')
+    ON CONFLICT (merchant_id,invoice_id,template_version) DO NOTHING;
+    INSERT INTO committed_events(merchant_id,invoice_id)
+    VALUES(NEW.merchant_id,NEW.id);
+    RETURN NEW;
+END $$;
+CREATE TRIGGER invoice_pdf_outbox AFTER INSERT ON invoices
+    FOR EACH ROW EXECUTE FUNCTION queue_invoice_pdf();
+
 DO $$
 DECLARE tab text;
 BEGIN
@@ -650,9 +752,11 @@ BEGIN
         WITH CHECK (id = nullif(current_setting('app.merchant_id',true),'')::uuid AND is_approved);
     CREATE POLICY merchant_phone_lookup ON merchants FOR SELECT USING
         (is_approved AND phone_e164 = nullif(current_setting('app.phone_lookup',true),''));
-    FOREACH tab IN ARRAY ARRAY['parties','products','workflow_messages','transaction_candidates','candidate_reviews',
+    CREATE POLICY merchant_google_sub_lookup ON merchants FOR SELECT USING
+        (is_approved AND google_sub = nullif(current_setting('app.google_sub_lookup',true),''));
+    FOREACH tab IN ARRAY ARRAY['parties','products','product_variants','workflow_messages','transaction_candidates','candidate_reviews',
         'conversations','confirmations','transactions','transaction_items','payments','party_balance_movements',
-        'inventory_movements','journal_entries','journal_lines','invoices','invoice_artifacts','idempotency_keys'] LOOP
+        'inventory_movements','journal_entries','journal_lines','invoices','invoice_artifacts','committed_events','idempotency_keys'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',tab);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY',tab);
         EXECUTE format('CREATE POLICY merchant_scope ON %I USING (merchant_id = nullif(current_setting(''app.merchant_id'',true),'''')::uuid AND EXISTS (SELECT 1 FROM merchants m WHERE m.id=merchant_id AND m.is_approved)) WITH CHECK (merchant_id = nullif(current_setting(''app.merchant_id'',true),'''')::uuid AND EXISTS (SELECT 1 FROM merchants m WHERE m.id=merchant_id AND m.is_approved))',tab);
@@ -660,9 +764,12 @@ BEGIN
 END $$;
 
 COMMENT ON TABLE transactions IS 'Append-only committed ledger. Insert all components and terminal candidate state in one SQL transaction.';
-COMMENT ON TABLE merchants IS 'One explicitly approved WhatsApp user phone per merchant; business transport phone is not a merchant identity.';
+COMMENT ON TABLE merchants IS 'Merchant account; verified Google subject is the hosted login key. Phone is optional contact data.';
+COMMENT ON COLUMN merchants.google_sub IS 'Verified Google ID token subject; never infer from email or phone.';
 COMMENT ON TABLE merchant_onboarding_sessions IS 'Active onboarding state; sensitive fields expire after 30 days of inactivity and are cleared on activation.';
 COMMENT ON TABLE merchant_onboarding_events IS 'Short-lived idempotency records; stores message identifiers and types, never raw inbound content.';
 COMMENT ON TABLE transaction_candidates IS 'Schema 1.1 snapshots; DB hash is PostgreSQL JSONB serialization, not the legacy Firestore hash.';
 COMMENT ON TABLE invoices IS 'BASIC by default. Tax details and an implemented tax-rule version are required before declaring a tax invoice.';
+COMMENT ON VIEW variant_inventory_balances IS 'Authoritative variant stock, including zero and negative balances.';
+COMMENT ON TABLE committed_events IS 'Durable invoice PDF requests; workers claim and retry events after ledger commit.';
 COMMIT;
