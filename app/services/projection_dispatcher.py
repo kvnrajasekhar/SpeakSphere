@@ -3,6 +3,7 @@ import asyncio
 import logging
 
 from app.services.firestore_projection import retry
+from app.services.invoice_worker import claim_and_process_invoices
 
 logger = logging.getLogger(__name__)
 RETRY_INTERVAL = 5
@@ -28,11 +29,12 @@ class ProjectionDispatcher:
             for merchant_id in tuple(self.pending):
                 self.pending.discard(merchant_id)
                 try:
-                    result = await asyncio.to_thread(retry, merchant_id, limit=10)
-                    if result['pending']:
+                    proj_result = await asyncio.to_thread(retry, merchant_id, limit=10)
+                    inv_result = await asyncio.to_thread(claim_and_process_invoices, merchant_id, limit=10)
+                    if proj_result['pending'] or inv_result['pending']:
                         self.pending.add(merchant_id)
                 except Exception as exc:
-                    logger.warning('Projection retry failed (%s)', type(exc).__name__)
+                    logger.warning('Outbox retry failed (%s)', type(exc).__name__)
                     self.pending.add(merchant_id)
 
     async def close(self):

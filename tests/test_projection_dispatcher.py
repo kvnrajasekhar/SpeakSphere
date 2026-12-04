@@ -9,6 +9,7 @@ def test_dispatcher_retries_pending_work_without_another_request(monkeypatch):
         calls.append(mid)
         return {'pending':len(calls)==1}
     monkeypatch.setattr(module,'retry',deliver)
+    monkeypatch.setattr(module,'claim_and_process_invoices',lambda mid,limit: {'pending':False})
     async def check():
         dispatcher=module.ProjectionDispatcher()
         await dispatcher.start()

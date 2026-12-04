@@ -3,13 +3,14 @@ from typing import Literal, Any
 from uuid import UUID
 from datetime import datetime, timezone
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from app.core.security import SessionIdentity, dashboard_identity
 from app.services.owner_approval import check
 from app.services.firestore_projection import retry
 from app.services import ledger as rules
-from app.services import reversal, postgres_ledger
+from app.services import reversal, postgres_ledger, invoice_worker
 from app.services.confirmation import AuthenticatedMerchant, ConfirmationError, PostingResult, get_confirmation_service
 
 router=APIRouter(prefix='/workflow',dependencies=[Depends(dashboard_identity)])
@@ -81,18 +82,24 @@ def conflict(exc,message):
         return HTTPException(503,'Storage unavailable; recover the current state before retrying the same request ID')
     return HTTPException(409,message)
 
-def recover(merchant_id):
+def recover(merchant_id, page: int = 1, page_size: int = 25):
     now = datetime.now(timezone.utc)
     candidates = postgres_ledger.list_candidates(merchant_id)
+    txns = postgres_ledger.list_transactions(merchant_id, limit=page * page_size)
+    offset = (page - 1) * page_size
     return {'candidates':[{'candidate_id':r['candidate_id'],'revision':r['snapshot_sha256'],
         'status':r['posting_status'],'candidate':r['extracted_snapshot'],'expires_at':r['expires_at']}
         for r in candidates if r['posting_status'] in ('PENDING_CONFIRMATION','NEEDS_REVIEW') and r['expires_at']>now],
-        'transactions':postgres_ledger.list_transactions(merchant_id,limit=25),
+        'transactions':txns[offset:offset + page_size],
         'audio_recovery':'new_session'}
 
 @router.get('/recovery',response_model=RecoveryResult)
-def recovery(identity:SessionIdentity=Depends(dashboard_identity)):
-    return recover(identity.merchant_id)
+def recovery(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=100),
+    identity:SessionIdentity=Depends(dashboard_identity),
+):
+    return recover(identity.merchant_id, page=page, page_size=page_size)
 
 @router.post('/validation',response_model=ValidationResult)
 def validate(payload:CandidateRevision,identity:SessionIdentity=Depends(dashboard_identity)):
@@ -141,3 +148,80 @@ def cancel_reversal(payload:CandidateDecision,identity:SessionIdentity=Depends(d
         return reversal.cancel(identity.merchant_id,str(payload.candidate_id),payload.revision,payload.request_id)
     except (rules.LedgerError,ValueError,psycopg.Error) as exc:
         raise conflict(exc,'Undo changed or is no longer cancellable') from None
+
+
+@router.get('/invoices')
+def list_invoices(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    identity: SessionIdentity = Depends(dashboard_identity),
+):
+    try:
+        return invoice_worker.list_invoice_artifacts(
+            identity.merchant_id, page=page, page_size=page_size
+        )
+    except psycopg.OperationalError as exc:
+        raise conflict(exc, 'Invoice storage unavailable') from None
+
+
+@router.get('/invoices/{transaction_id}')
+def get_invoice_status(
+    transaction_id: UUID,
+    identity: SessionIdentity = Depends(dashboard_identity),
+):
+    try:
+        status = invoice_worker.get_invoice_artifact_status(
+            identity.merchant_id, str(transaction_id)
+        )
+    except psycopg.OperationalError as exc:
+        raise conflict(exc, 'Invoice storage unavailable') from None
+    if not status:
+        raise HTTPException(404, 'Invoice not found')
+    return status
+
+
+@router.get('/invoices/{transaction_id}/pdf')
+def download_invoice_pdf(
+    transaction_id: UUID,
+    identity: SessionIdentity = Depends(dashboard_identity),
+):
+    try:
+        status = invoice_worker.get_invoice_artifact_status(
+            identity.merchant_id, str(transaction_id)
+        )
+    except psycopg.OperationalError as exc:
+        raise conflict(exc, 'Invoice storage unavailable') from None
+    if not status:
+        raise HTTPException(404, 'Invoice not found')
+    if status['status'] != 'GENERATED' or not status.get('storage_key'):
+        raise HTTPException(409, f"Invoice PDF is {status['status']}")
+    try:
+        content = invoice_worker.read_artifact_bytes(status['storage_key'])
+    except FileNotFoundError:
+        raise HTTPException(404, 'Invoice PDF file missing') from None
+    filename = f"invoice-{transaction_id}.pdf"
+    return Response(
+        content=content,
+        media_type='application/pdf',
+        headers={'Content-Disposition': f'inline; filename="{filename}"'},
+    )
+
+
+@router.post('/invoices/{transaction_id}/retry')
+def retry_invoice_generation(
+    transaction_id: UUID,
+    identity: SessionIdentity = Depends(dashboard_identity),
+):
+    try:
+        status = invoice_worker.get_invoice_artifact_status(
+            identity.merchant_id, str(transaction_id)
+        )
+        if not status:
+            raise HTTPException(404, 'Invoice not found')
+        result = invoice_worker.claim_and_process_invoices(identity.merchant_id, limit=10)
+        status = invoice_worker.get_invoice_artifact_status(
+            identity.merchant_id, str(transaction_id)
+        )
+        return {'worker': result, 'invoice': status}
+    except psycopg.OperationalError as exc:
+        raise conflict(exc, 'Invoice storage unavailable') from None
