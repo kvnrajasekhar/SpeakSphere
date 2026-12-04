@@ -16,7 +16,7 @@ gcloud sql instances describe "${CLOUD_SQL_INSTANCE##*:}" --project "${GCP_PROJE
 for secret in "${DATABASE_URL_SECRET}" "${DASHBOARD_SESSION_SECRET_NAME}"; do
   gcloud secrets describe "${secret}" --project "${GCP_PROJECT_ID}" >/dev/null
 done
-gcloud builds submit --project "${GCP_PROJECT_ID}" --config cloudbuild.backend.yaml \
+gcloud builds submit --project "${GCP_PROJECT_ID}" --config "${CLOUDBUILD_CONFIG:-cloudbuild.yaml}" \
   --substitutions "_IMAGE=${BACKEND_IMAGE}"
 gcloud run deploy "${CLOUD_RUN_SERVICE_NAME}" --project "${GCP_PROJECT_ID}" --region "${GCP_REGION}" \
   --image "${BACKEND_IMAGE}" --service-account "${CLOUD_RUN_SERVICE_ACCOUNT}" --add-cloudsql-instances "${CLOUD_SQL_INSTANCE}" \

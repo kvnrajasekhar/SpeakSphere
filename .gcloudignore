@@ -6,4 +6,5 @@
 mcp.json
 output
 tmp
-dashboard
+dashboard/node_modules
+dashboard/dist
