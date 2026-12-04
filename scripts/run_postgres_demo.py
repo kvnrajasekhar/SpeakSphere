@@ -111,7 +111,7 @@ def main():
     )
     import uvicorn
 
-    uvicorn.run("webhook_service.main:app", host="127.0.0.1", port=8180)
+    uvicorn.run("app.main:app", host="127.0.0.1", port=8180, ws_max_size=32768)
 
 
 if __name__ == "__main__":

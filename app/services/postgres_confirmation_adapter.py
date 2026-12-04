@@ -152,6 +152,7 @@ class PostgresLedgerAdapter:
                 candidate_id,
                 cancelled_by=actor_phone or merchant_id,
                 confirmation_request_id=source_event_id,
+                expected_snapshot_sha256=expected_revision,
                 db=self.db,
                 now=now,
             ).posting_status.value

@@ -28,4 +28,4 @@ if ! curl -fsS "http://$FIRESTORE_EMULATOR_HOST/" >/dev/null 2>&1; then
 fi
 .venv/bin/python scripts/demo_seed.py
 echo $$ >"$state/web.pid"
-exec .venv/bin/uvicorn webhook_service.main:app --host 127.0.0.1 --port 8180
+exec .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8180 --ws-max-size 32768

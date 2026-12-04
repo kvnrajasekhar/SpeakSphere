@@ -99,3 +99,54 @@ def test_phone_free_review_cancel_commit_and_retry(account):
         sources = conn.execute('SELECT * FROM workflow_messages WHERE merchant_id=%s', (mid,)).fetchall()
         assert all(str(r['actor_merchant_id']) == mid and r['sender_phone'] is None for r in sources)
         assert conn.execute('SELECT quantity_on_hand FROM inventory_balances WHERE merchant_id=%s', (mid,)).fetchone()['quantity_on_hand'] == 12
+
+
+def test_live_tool_and_socket_post_once_in_real_postgres(account, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from app.api.v1 import live_endpoints
+    from app.services import confirmation
+    from app.services.live_tools import LiveTools
+    from app.services.postgres_confirmation_adapter import PostgresLedgerAdapter
+    from tests.test_live_voice import FakeAgent
+    client, db, mid, _ = account
+    monkeypatch.setattr(settings, 'GEMINI_LIVE_MODEL', 'offline-transport-test')
+    monkeypatch.setattr(confirmation, '_service', confirmation.ConfirmationService(PostgresLedgerAdapter(db)))
+    monkeypatch.setattr(live_endpoints, 'create_live_agent', FakeAgent)
+    async def stage(call):
+        async def emit(event): pass
+        tools = LiveTools(mid, 'live-sql-test', emit)
+        return await tools.propose_transaction(TransactionCandidate(transaction_type='stock_added',
+            validation_status='ACCEPTED', items=[dict(item_name='Live Shirt', quantity=2, unit='pieces')]).model_dump_json(),
+            SimpleNamespace(function_call_id=call))
+    proposed = asyncio.run(stage('proposal'))
+    assert proposed['type'] == 'candidate.updated'
+    assert ledger.get_inventory(mid, db=db) == []
+    app = FastAPI()
+    security.install_security(app)
+    app.include_router(live_endpoints.router, prefix='/api/v1')
+    live_client = TestClient(app)
+    live_client.cookies.update(client.cookies)
+    command = {'type': 'candidate.confirm', 'candidate_id': proposed['candidate_id'],
+        'revision': proposed['revision'], 'request_id': 'same-intent'}
+    results = []
+    for _ in range(2):
+        with live_client.websocket_connect('/api/v1/voice/live', headers={'Origin': 'http://testserver'}) as ws:
+            ws.receive_json()
+            ws.send_json(command)
+            results.append(ws.receive_json())
+            ws.send_json({'type': 'session.end'})
+    assert results[0]['type'] == 'candidate.result', results
+    assert results[0]['result']['transaction_id'] == results[1]['result']['transaction_id']
+    assert ledger.get_inventory(mid, db=db)[0].current_stock == 2
+    cancelled = asyncio.run(stage('cancel-proposal'))
+    with live_client.websocket_connect('/api/v1/voice/live', headers={'Origin': 'http://testserver'}) as ws:
+        ws.receive_json()
+        ws.send_json({'type': 'candidate.cancel', 'candidate_id': cancelled['candidate_id'],
+            'revision': 'stale', 'request_id': 'cancel'})
+        assert ws.receive_json()['code'] == 'CANDIDATE_CONFLICT'
+        ws.send_json({'type': 'candidate.cancel', 'candidate_id': cancelled['candidate_id'],
+            'revision': cancelled['revision'], 'request_id': 'cancel'})
+        result = ws.receive_json()
+        assert result['type'] == 'candidate.result' and result['result'] == 'CANCELLED', result
+        ws.send_json({'type': 'session.end'})

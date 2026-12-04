@@ -11,3 +11,6 @@ api_router.include_router(admin_router)
 
 from app.core.security import router as auth_router
 api_router.include_router(auth_router)
+
+from app.api.v1.live_endpoints import router as live_router
+api_router.include_router(live_router)

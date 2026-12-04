@@ -32,10 +32,6 @@ def _merchant(conn, merchant_id, actor=None, lock=False):
     if not row:
         raise MerchantNotFoundError("Approved merchant unavailable")
     if actor is not None and actor not in (str(row["id"]), row["phone_e164"]):
-        from app.services.whatsapp_identity import resolve_phone
-        resolved = resolve_phone(actor)
-        if resolved and str(resolved) == str(row["id"]):
-            return row
         raise rules.NotAuthorizedError("Actor is not authorized for this merchant")
     return row
 
@@ -689,12 +685,15 @@ def cancel_candidate(
     cancelled_by,
     reason=None,
     confirmation_request_id=None,
+    expected_snapshot_sha256=None,
     db=None,
     now=None,
 ):
     with (db or get_db()).transaction(merchant_id) as conn:
         merchant = _merchant(conn, merchant_id, cancelled_by, True)
         row = _candidate(conn, merchant_id, candidate_id, True)
+        if expected_snapshot_sha256 is not None and row["snapshot_sha256"] != expected_snapshot_sha256:
+            raise rules.StaleConfirmationError("Candidate revision changed")
         if row["posting_status"] == "CANCELLED":
             return rules.CandidateStatus(
                 candidate_id=str(candidate_id),

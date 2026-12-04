@@ -156,10 +156,12 @@ class ConfirmationService:
             raise ConfirmationError("Candidate needs correction or explicit review and revalidation.")
 
     def handle_confirmation(self, authenticated_merchant: AuthenticatedMerchant,
-                            candidate_id: str, action: str, source_event_id: str):
+                            candidate_id: str, action: str, source_event_id: str, *, expected_revision=None):
         if action not in ("confirm", "cancel") or not source_event_id.strip():
             raise ConfirmationError("Invalid confirmation action or source event.")
         row = self._owned(authenticated_merchant, candidate_id)
+        if expected_revision is not None and str(row.revision) != str(expected_revision):
+            raise ConfirmationError("Candidate revision changed. Review again.")
         # Let the atomic ledger operation replay terminal results. It must reject
         # opposite actions, re-check tenant, expiry/revision and all validation gates.
         if row.status != "AWAITING_CONFIRMATION" and not (

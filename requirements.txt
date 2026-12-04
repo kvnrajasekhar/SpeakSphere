@@ -14,6 +14,7 @@ google-cloud-kms>=3.0.0
 google-cloud-bigquery>=3.26.0
 google-cloud-secret-manager>=2.20.0
 google-genai>=1.30.0
+google-adk==2.16.0
 
 # Document & Cryptographic Attestation
 reportlab>=4.4.2

@@ -29,7 +29,7 @@ def _meta_val(primary: str, *aliases: str, default: Optional[str] = None) -> Opt
     val = _meta_env(primary, *aliases)
     if val is not None:
         return val
-    return get_secret(primary, default)
+    return default  # Retired transport settings are compatibility-only, never fetched from cloud.
 
 
 def get_secret(key: str, default: Optional[str] = None) -> Optional[str]:
@@ -74,6 +74,7 @@ class Settings(BaseModel):
     # Google AI & Gemini Models
     # ==========================================================================
     GEMINI_API_KEY: Optional[str] = Field(default_factory=lambda: get_secret("GEMINI_API_KEY"))
+    GEMINI_LIVE_MODEL: str = Field(default_factory=lambda: os.getenv("GEMINI_LIVE_MODEL", ""))
     ROUTER_MODEL: str = Field(default_factory=lambda: os.getenv("ROUTER_MODEL", "gemini-3.5-flash-lite"))
     EXTRACTOR_MODEL: str = Field(default_factory=lambda: os.getenv("EXTRACTOR_MODEL", "gemini-3.8-flash"))
     TTS_MODEL: str = Field(default_factory=lambda: os.getenv("TTS_MODEL", "gemini-3.8-flash-tts"))
@@ -92,7 +93,7 @@ class Settings(BaseModel):
         default_factory=lambda: _meta_val("META_PHONE_NUMBER_ID", "WHATSAPP_PHONE_NUMBER_ID")
     )
     WHATSAPP_DEMO_PHONE_MAP: str = Field(default_factory=lambda: os.getenv("WHATSAPP_DEMO_PHONE_MAP", "{}"))
-    META_WABA_ID: Optional[str] = Field(default_factory=lambda: get_secret("META_WABA_ID"))
+    META_WABA_ID: Optional[str] = Field(default_factory=lambda: os.getenv("META_WABA_ID"))
     META_VERIFY_TOKEN: str = Field(
         default_factory=lambda: _meta_val("META_VERIFY_TOKEN", "WHATSAPP_VERIFY_TOKEN", default="") or ""
     )

@@ -3,6 +3,7 @@ from fastapi.responses import RedirectResponse
 from contextlib import asynccontextmanager
 from app.core.config import settings
 from app.api.v1 import api_router
+from config import settings as runtime_settings
 
 @asynccontextmanager
 async def lifespan(app):
@@ -47,6 +48,7 @@ def create_app() -> FastAPI:
             "status": "healthy",
             "service": settings.PROJECT_NAME,
             "version": settings.VERSION,
+            "database_backend": runtime_settings.DATABASE_BACKEND,
             "default_model": settings.DEFAULT_MODEL,
         }
 
