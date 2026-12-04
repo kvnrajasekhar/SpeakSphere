@@ -1,116 +1,313 @@
-import React from 'react';
-import { FileText, ArrowUpRight } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  Download,
+  RotateCcw,
+  Search,
+  Share2,
+} from 'lucide-react';
 import Badge from '../../components/common/Badge';
+import CounterpartyUdhaar from '../overview/CounterpartyUdhaar';
+import { fetchInvoicePdfBlob } from '../../api/dashboardApi';
+import { formatInr, formatTemplate } from '../../i18n/translations';
 
-export default function TransactionsTab({ transactions = [] }) {
+export default function TransactionsTab({
+  transactions = [],
+  candidates = [],
+  parties = [],
+  onOpenVoiceReview,
+  onStageReversal,
+  onConfirmReversal,
+  onCancelReversal,
+  language = 'en',
+  t,
+}) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [busyTxnId, setBusyTxnId] = useState('');
+  const [stagedUndo, setStagedUndo] = useState(null); // { txnId, candidateId, revision, requestId, candidate }
+  const [undoError, setUndoError] = useState('');
+  const [pdfMessage, setPdfMessage] = useState('');
+
+  const pendingDrafts = candidates.filter(
+    (c) => c.posting_status !== 'POSTED' && c.posting_status !== 'CANCELLED'
+  );
+
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return transactions;
+    return transactions.filter((txn) =>
+      [txn.txn_id, txn.party_id, txn.party_name, txn.intent, txn.business_date]
+        .filter(Boolean)
+        .some((field) => String(field).toLowerCase().includes(q))
+    );
+  }, [transactions, searchQuery]);
+
+  const handleDownloadPdf = async (txnId) => {
+    setBusyTxnId(txnId);
+    setPdfMessage('');
+    try {
+      const { blob, filename } = await fetchInvoicePdfBlob(txnId);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setPdfMessage(t.review.invoiceFailed);
+    } finally {
+      setBusyTxnId('');
+    }
+  };
+
+  const handleSharePdf = async (txnId) => {
+    setBusyTxnId(txnId);
+    setPdfMessage('');
+    try {
+      const { blob, filename } = await fetchInvoicePdfBlob(txnId);
+      const file = new File([blob], filename, { type: 'application/pdf' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          title: filename,
+          text: `${t.activity.statusCommitted}: ${txnId}`,
+          files: [file],
+        });
+      } else {
+        setPdfMessage(t.review.shareUnsupported);
+      }
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        setPdfMessage(t.review.shareUnsupported);
+      }
+    } finally {
+      setBusyTxnId('');
+    }
+  };
+
+  const handleStartUndo = async (txnId) => {
+    setUndoError('');
+    setBusyTxnId(txnId);
+    const requestId = `undo-${txnId}-${crypto.randomUUID()}`;
+    try {
+      const staged = await onStageReversal(txnId, requestId);
+      setStagedUndo({
+        txnId,
+        candidateId: staged.candidate_id,
+        revision: staged.revision,
+        requestId,
+        candidate: staged.candidate,
+      });
+    } catch (err) {
+      setUndoError(err.message);
+    } finally {
+      setBusyTxnId('');
+    }
+  };
+
+  const handleConfirmUndo = async () => {
+    if (!stagedUndo) return;
+    setBusyTxnId(stagedUndo.txnId);
+    setUndoError('');
+    try {
+      await onConfirmReversal(stagedUndo.candidateId, stagedUndo.revision, stagedUndo.requestId);
+      setStagedUndo(null);
+    } catch (err) {
+      setUndoError(err.message);
+    } finally {
+      setBusyTxnId('');
+    }
+  };
+
+  const handleKeepSale = async () => {
+    if (!stagedUndo) return;
+    setBusyTxnId(stagedUndo.txnId);
+    try {
+      await onCancelReversal(stagedUndo.candidateId, stagedUndo.revision, stagedUndo.requestId);
+      setStagedUndo(null);
+    } catch (err) {
+      setUndoError(err.message);
+    } finally {
+      setBusyTxnId('');
+    }
+  };
+
   return (
-    <div className="space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-        <h2 className="text-base font-bold text-white">Committed Financial Ledger Entries</h2>
-        <span className="text-xs text-slate-400">Total: {transactions.length} transactions</span>
+    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+      <div className="lg:col-span-2 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-semibold text-ink">{t.activity.title}</h1>
+            <p className="text-sm text-inkSecondary tabular-nums">
+              {formatTemplate(t.activity.totalCount, { count: filtered.length })}
+            </p>
+          </div>
+
+          <div className="relative w-full sm:w-72">
+            <Search
+              className="w-4 h-4 text-inkSecondary absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t.activity.searchPlaceholder}
+              aria-label={t.activity.searchPlaceholder}
+              className="w-full min-h-[44px] bg-surface border border-stoneBorder-strong rounded-lg pl-9 pr-3 py-2 text-base text-ink"
+            />
+          </div>
+        </div>
+
+        {/* Distinct Drafts vs Saved Sales Banner */}
+        {pendingDrafts.length > 0 && (
+          <div className="bg-tealBrand-tint border border-[#B9D8D4] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-sm font-medium text-ink">
+              {t.activity.pendingSection}:{' '}
+              <span className="font-semibold tabular-nums">{pendingDrafts.length}</span>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenVoiceReview}
+              className="min-h-[44px] px-4 py-2 rounded-lg bg-tealBrand hover:bg-tealBrand-hover text-white text-sm font-semibold shrink-0"
+            >
+              {t.voice.openReview}
+            </button>
+          </div>
+        )}
+
+        {pdfMessage && (
+          <p role="status" className="text-sm text-[#92400E] bg-[#FEF3C7] border border-[#FCD34D] rounded-lg px-4 py-2.5">
+            {pdfMessage}
+          </p>
+        )}
+
+        {undoError && (
+          <p role="alert" className="text-sm text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] rounded-lg px-4 py-2.5">
+            {undoError}
+          </p>
+        )}
+
+        {filtered.length === 0 ? (
+          <div className="bg-surface border border-stoneBorder rounded-xl p-8 text-center text-base text-inkSecondary">
+            {t.activity.empty}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {filtered.map((txn, idx) => {
+              const totalInr = (txn.total_minor || 0) / 100;
+              const creditInr = (txn.credit_minor || 0) / 100;
+              const isLatestSale = idx === 0 && txn.intent !== 'REVERSAL' && txn.status !== 'REVERSED';
+              const isUndoingThis = stagedUndo?.txnId === txn.txn_id;
+
+              return (
+                <article
+                  key={txn.txn_id}
+                  className="bg-surface border border-stoneBorder rounded-xl p-4 space-y-3"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant={txn.intent === 'REVERSAL' ? 'amber' : 'emerald'}>
+                          {txn.intent === 'REVERSAL' ? t.activity.statusReversed : t.activity.statusCommitted}
+                        </Badge>
+                        <span className="text-sm font-semibold text-ink">{txn.intent}</span>
+                      </div>
+                      <div className="text-sm text-inkSecondary break-all">
+                        {t.activity.partyLabel}: <span className="text-ink font-medium">{txn.party_name || txn.party_id || '—'}</span>
+                        {' · '}
+                        <span>{txn.business_date || '—'}</span>
+                      </div>
+                      <div className="text-xs font-mono text-inkSecondary break-all">
+                        {txn.txn_id}
+                      </div>
+                    </div>
+
+                    <div className="sm:text-right shrink-0 tabular-nums">
+                      <div className="text-xl font-semibold text-ink">
+                        {formatInr(totalInr, language)}
+                      </div>
+                      <div className="text-sm text-[#92400E]">
+                        {t.activity.creditLabel}: {formatInr(creditInr, language)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="pt-3 border-t border-stoneBorder flex flex-wrap items-center gap-2">
+                    {txn.intent === 'SALE_INVOICE' && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busyTxnId === txn.txn_id}
+                          onClick={() => handleDownloadPdf(txn.txn_id)}
+                          className="min-h-[44px] px-3.5 py-2 rounded-lg border border-stoneBorder bg-surface hover:bg-surfaceHover text-ink text-sm font-medium inline-flex items-center gap-2 disabled:opacity-50"
+                        >
+                          <Download className="w-4 h-4 text-tealBrand" aria-hidden="true" />
+                          <span>{t.activity.invoiceBtn}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={busyTxnId === txn.txn_id}
+                          onClick={() => handleSharePdf(txn.txn_id)}
+                          className="min-h-[44px] px-3.5 py-2 rounded-lg border border-stoneBorder bg-surface hover:bg-surfaceHover text-ink text-sm font-medium inline-flex items-center gap-2 disabled:opacity-50"
+                        >
+                          <Share2 className="w-4 h-4 text-tealBrand" aria-hidden="true" />
+                          <span>{t.activity.shareBtn}</span>
+                        </button>
+                      </>
+                    )}
+
+                    {isLatestSale && !isUndoingThis && (
+                      <button
+                        type="button"
+                        disabled={busyTxnId === txn.txn_id}
+                        onClick={() => handleStartUndo(txn.txn_id)}
+                        className="min-h-[44px] px-3.5 py-2 rounded-lg border border-stoneBorder bg-surface hover:bg-[#FEF2F2] hover:border-[#FECACA] hover:text-[#B91C1C] text-inkSecondary text-sm font-medium inline-flex items-center gap-2 ml-auto disabled:opacity-50"
+                      >
+                        <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                        <span>
+                          {busyTxnId === txn.txn_id ? t.activity.undoStaging : t.activity.undoBtn}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Inline Undo Confirmation Panel (NO Modal Overlay) */}
+                  {isUndoingThis && (
+                    <div className="bg-[#FEF3C7] border border-[#FCD34D] rounded-xl p-4 space-y-3 text-sm text-[#92400E]">
+                      <div className="font-semibold text-base">{t.activity.undoReviewTitle}</div>
+                      <p>{t.activity.undoReviewBody}</p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={busyTxnId === txn.txn_id}
+                          onClick={handleConfirmUndo}
+                          className="min-h-[44px] px-4 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white font-semibold disabled:opacity-50"
+                        >
+                          {t.activity.confirmUndo}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyTxnId === txn.txn_id}
+                          onClick={handleKeepSale}
+                          className="min-h-[44px] px-4 py-2 rounded-lg border border-stoneBorder bg-surface text-ink font-medium disabled:opacity-50"
+                        >
+                          {t.activity.keepSale}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {transactions.length === 0 ? (
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-slate-400 text-xs">
-          No committed transactions recorded yet in the ledger.
-        </div>
-      ) : (
-        <>
-          {/* Mobile Card View (visible on < md screens) */}
-          <div className="block md:hidden space-y-3">
-            {transactions.map((t) => (
-              <div
-                key={t.txn_id}
-                className="p-3.5 bg-slate-900 border border-slate-800 rounded-xl space-y-2.5 shadow-sm"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <span className="font-semibold text-sm text-white block">{t.intent}</span>
-                    <span className="text-[11px] text-slate-400 font-mono">Party: {t.party_id}</span>
-                  </div>
-                  <Badge variant="emerald">{t.status || 'COMMITTED'}</Badge>
-                </div>
-
-                <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-800/80">
-                  <span className="text-slate-400">Total Amount:</span>
-                  <span className="font-bold text-emerald-400 text-sm">
-                    ₹{((t.total_minor || 0) / 100).toFixed(2)}
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between text-[11px] text-slate-400">
-                  <span>Credit / Udhaar: ₹{((t.credit_minor || 0) / 100).toFixed(2)}</span>
-                  <span>{t.business_date || 'Today'}</span>
-                </div>
-
-                <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px]">
-                  <span className="font-mono text-slate-500 truncate max-w-[150px]">{t.txn_id}</span>
-                  {t.intent === 'SALE_INVOICE' && (
-                    <a
-                      className="inline-flex items-center gap-1 underline text-sky-400 hover:text-sky-300 font-medium"
-                      href={`/api/v1/dashboard/transactions/${encodeURIComponent(t.txn_id)}/invoice`}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      <FileText className="w-3 h-3" /> Invoice PDF
-                    </a>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Desktop Table View (visible on md+ screens) */}
-          <div className="hidden md:block bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-sm">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs text-slate-300">
-                <thead className="bg-slate-800/80 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-700">
-                  <tr>
-                    <th className="p-3">Txn ID</th>
-                    <th className="p-3">Date</th>
-                    <th className="p-3">Intent</th>
-                    <th className="p-3">Party</th>
-                    <th className="p-3">Total (₹)</th>
-                    <th className="p-3">Credit (₹)</th>
-                    <th className="p-3">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800">
-                  {transactions.map((t) => (
-                    <tr key={t.txn_id} className="hover:bg-slate-800/40 transition">
-                      <td className="p-3 font-mono text-[11px] text-slate-400">
-                        <div>{t.txn_id}</div>
-                        {t.intent === 'SALE_INVOICE' && (
-                          <a
-                            className="inline-flex items-center gap-1 underline text-sky-400 hover:text-sky-300 mt-1 font-sans text-[11px]"
-                            href={`/api/v1/dashboard/transactions/${encodeURIComponent(t.txn_id)}/invoice`}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            <FileText className="w-3 h-3" /> Download invoice
-                          </a>
-                        )}
-                      </td>
-                      <td className="p-3 whitespace-nowrap">{t.business_date || 'Today'}</td>
-                      <td className="p-3 font-semibold text-white whitespace-nowrap">{t.intent}</td>
-                      <td className="p-3 font-mono text-[11px] text-slate-300">{t.party_id}</td>
-                      <td className="p-3 font-bold text-emerald-400 whitespace-nowrap">
-                        ₹{((t.total_minor || 0) / 100).toFixed(2)}
-                      </td>
-                      <td className="p-3 text-amber-400 whitespace-nowrap">
-                        ₹{((t.credit_minor || 0) / 100).toFixed(2)}
-                      </td>
-                      <td className="p-3">
-                        <Badge variant="emerald">{t.status || 'COMMITTED'}</Badge>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </>
-      )}
+      <aside className="lg:col-span-1">
+        <CounterpartyUdhaar parties={parties} language={language} t={t} />
+      </aside>
     </div>
   );
 }

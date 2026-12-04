@@ -1,6 +1,4 @@
-/**
- * Base API client with CSRF token support and automatic session handling.
- */
+import axios from 'axios';
 
 let activeCsrfToken = '';
 let onUnauthorizedCallback = null;
@@ -9,28 +7,49 @@ export function setCsrfToken(token) {
   activeCsrfToken = token || '';
 }
 
+export function getCsrfToken() {
+  return activeCsrfToken;
+}
+
 export function setOnUnauthorized(callback) {
   onUnauthorizedCallback = callback;
 }
 
-export async function apiFetch(url, options = {}) {
-  const headers = {
-    ...options.headers,
-  };
+export const apiClient = axios.create({
+  withCredentials: true,
+  timeout: 30000,
+  headers: {
+    Accept: 'application/json',
+  },
+});
 
+apiClient.interceptors.request.use((config) => {
   if (activeCsrfToken) {
-    headers['X-CSRF-Token'] = activeCsrfToken;
+    config.headers = config.headers || {};
+    config.headers['X-CSRF-Token'] = activeCsrfToken;
   }
+  return config;
+});
 
-  const response = await fetch(url, {
-    ...options,
-    credentials: 'same-origin',
-    headers,
-  });
-
-  if (response.status === 401 && onUnauthorizedCallback) {
-    onUnauthorizedCallback();
+apiClient.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const status = error?.response?.status;
+    if (status === 401 && !error?.config?.skipUnauthorizedHandler && onUnauthorizedCallback) {
+      onUnauthorizedCallback();
+    }
+    return Promise.reject(error);
   }
+);
 
-  return response;
+export function toApiError(error, fallbackMessage = 'Request failed') {
+  const detail = error?.response?.data?.detail;
+  const message = typeof detail === 'string' && detail.trim()
+    ? detail
+    : error?.message || fallbackMessage;
+  const wrapped = new Error(message);
+  if (error?.response?.status) {
+    wrapped.status = error.response.status;
+  }
+  return wrapped;
 }

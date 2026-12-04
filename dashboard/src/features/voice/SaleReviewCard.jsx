@@ -1,0 +1,621 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  Edit3,
+  FileText,
+  MessageSquare,
+  RefreshCw,
+  Share2,
+  ShieldAlert,
+} from 'lucide-react';
+import Badge from '../../components/common/Badge';
+import { fetchInvoicePdfBlob } from '../../api/dashboardApi';
+import { formatInr, formatTemplate } from '../../i18n/translations';
+
+function normalizeCandidate(cand) {
+  if (!cand) return null;
+  const snapshot = cand.extracted_snapshot || cand.candidate || {};
+  const revision = cand.revision || cand.snapshot_sha256 || '';
+  return {
+    candidateId: cand.candidate_id || '',
+    revision,
+    postingStatus: cand.posting_status || cand.status || 'PENDING_CONFIRMATION',
+    validationStatus: cand.validation_status || snapshot.validation_status || '',
+    validationWarnings: cand.validation_warnings || snapshot.validation_warnings || [],
+    snapshot,
+  };
+}
+
+export default function SaleReviewCard({
+  candidates = [],
+  selectedCandidateId,
+  onSelectCandidate,
+  validationByCandidate = {},
+  savedReceipt,
+  onClearSavedReceipt,
+  onApproveException,
+  onConfirmSale,
+  onCancelDraft,
+  onClarifyCandidate,
+  onReviewCandidate,
+  language = 'en',
+  t,
+}) {
+  const pending = candidates.filter(
+    (c) => c.posting_status !== 'POSTED' && c.posting_status !== 'CANCELLED'
+  );
+  const activeRaw =
+    pending.find((c) => c.candidate_id === selectedCandidateId) || pending[0] || null;
+  const active = normalizeCandidate(activeRaw);
+
+  const [clarifyAnswer, setClarifyAnswer] = useState('');
+  const [clarifying, setClarifying] = useState(false);
+
+  const [isEditing, setIsEditing] = useState(false);
+  const [buyerName, setBuyerName] = useState('');
+  const [totalAmount, setTotalAmount] = useState('');
+  const [amountPaid, setAmountPaid] = useState('');
+  const [creditAmount, setCreditAmount] = useState('');
+  const [reviewNote, setReviewNote] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const [approving, setApproving] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+
+  const [pdfState, setPdfState] = useState('idle'); // idle | preparing | ready | failed
+  const [pdfNotice, setPdfNotice] = useState('');
+  const [cachedPdf, setCachedPdf] = useState(null);
+
+  useEffect(() => {
+    if (!active) return;
+    setBuyerName(active.snapshot.buyer_name || active.snapshot.party_name || '');
+    setTotalAmount(active.snapshot.total_amount ?? '');
+    setAmountPaid(active.snapshot.amount_paid ?? '');
+    setCreditAmount(active.snapshot.credit_amount ?? '');
+    setReviewNote('');
+    setIsEditing(false);
+    setClarifyAnswer('');
+  }, [active?.candidateId, active?.revision]);
+
+  useEffect(() => {
+    setPdfState('idle');
+    setPdfNotice('');
+    setCachedPdf(null);
+  }, [savedReceipt?.transactionId]);
+
+  const handleDownloadPdf = async () => {
+    if (!savedReceipt?.transactionId) return;
+    setPdfState('preparing');
+    setPdfNotice('');
+    try {
+      const result = cachedPdf || (await fetchInvoicePdfBlob(savedReceipt.transactionId));
+      setCachedPdf(result);
+      const url = URL.createObjectURL(result.blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = result.filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setPdfState('ready');
+    } catch {
+      setPdfState('failed');
+    }
+  };
+
+  const handleSharePdf = async () => {
+    if (!savedReceipt?.transactionId) return;
+    setPdfNotice('');
+    try {
+      const result = cachedPdf || (await fetchInvoicePdfBlob(savedReceipt.transactionId));
+      setCachedPdf(result);
+      const file = new File([result.blob], result.filename, { type: 'application/pdf' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          title: result.filename,
+          text: `${t.review.statusSaved} (${savedReceipt.transactionId})`,
+          files: [file],
+        });
+        setPdfState('ready');
+      } else {
+        setPdfNotice(t.review.shareUnsupported);
+      }
+    } catch (err) {
+      // User cancelling native share sheet is not an error
+      if (err?.name === 'AbortError') return;
+      setPdfNotice(t.review.shareUnsupported);
+    }
+  };
+
+  if (!active && savedReceipt) {
+    return (
+      <section
+        aria-label={t.review.title}
+        className="bg-surface border border-stoneBorder rounded-xl p-5 space-y-4"
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-stoneBorder pb-3">
+          <div className="space-y-1">
+            <Badge variant="emerald">
+              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t.review.statusSaved}</span>
+            </Badge>
+            <h2 className="text-lg font-semibold text-ink">
+              {savedReceipt.partyName || t.review.walkIn}
+            </h2>
+            <p className="text-sm text-inkSecondary">
+              {t.review.txnReference}: <span className="font-mono">{savedReceipt.transactionId}</span>
+            </p>
+          </div>
+          {savedReceipt.totalAmount != null && (
+            <div className="text-right">
+              <span className="text-2xl font-semibold text-ink tabular-nums">
+                {formatInr(savedReceipt.totalAmount, language)}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="bg-surfaceMuted border border-stoneBorder rounded-xl p-4 space-y-3">
+          <div className="flex items-center gap-2 text-sm font-medium text-ink">
+            <FileText className="w-4 h-4 text-tealBrand" aria-hidden="true" />
+            <span>
+              {pdfState === 'preparing'
+                ? t.review.invoicePreparing
+                : pdfState === 'failed'
+                ? t.review.invoiceFailed
+                : t.review.invoiceReady}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-2.5">
+            <button
+              type="button"
+              disabled={pdfState === 'preparing'}
+              onClick={handleDownloadPdf}
+              className="min-h-[44px] px-4 py-2 rounded-lg bg-tealBrand hover:bg-tealBrand-hover text-white text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-50"
+            >
+              {pdfState === 'preparing' ? (
+                <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Download className="w-4 h-4" aria-hidden="true" />
+              )}
+              <span>{pdfState === 'failed' ? t.review.retryPdf : t.review.downloadPdf}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={pdfState === 'preparing'}
+              onClick={handleSharePdf}
+              className="min-h-[44px] px-4 py-2 rounded-lg border border-stoneBorder bg-surface hover:bg-surfaceHover text-ink text-sm font-medium inline-flex items-center gap-2 disabled:opacity-50"
+            >
+              <Share2 className="w-4 h-4 text-tealBrand" aria-hidden="true" />
+              <span>{t.review.shareInvoice}</span>
+            </button>
+          </div>
+
+          {pdfNotice && <p className="text-sm text-inkSecondary">{pdfNotice}</p>}
+        </div>
+
+        <button
+          type="button"
+          onClick={onClearSavedReceipt}
+          className="min-h-[44px] px-4 py-2 rounded-lg border border-stoneBorder text-sm font-medium text-inkSecondary hover:text-ink hover:bg-surfaceHover"
+        >
+          {t.review.emptyTitle}
+        </button>
+      </section>
+    );
+  }
+
+  if (!active) {
+    return (
+      <section
+        aria-label={t.review.title}
+        className="bg-surface border border-stoneBorder rounded-xl p-6 text-center space-y-2"
+      >
+        <FileText className="w-8 h-8 text-tealBrand mx-auto opacity-75" aria-hidden="true" />
+        <h2 className="text-lg font-semibold text-ink">{t.review.emptyTitle}</h2>
+        <p className="text-base text-inkSecondary max-w-sm mx-auto">{t.review.emptyBody}</p>
+      </section>
+    );
+  }
+
+  const validationInfo = validationByCandidate[active.candidateId];
+  const requiresOwnerApproval =
+    validationInfo?.status === 'REQUIRES_OWNER_APPROVAL' ||
+    active.validationStatus === 'REQUIRES_OWNER_APPROVAL';
+  const needsReview =
+    active.postingStatus === 'NEEDS_REVIEW' || active.validationStatus === 'NEEDS_REVIEW';
+  const canConfirm =
+    active.postingStatus === 'PENDING_CONFIRMATION' && !requiresOwnerApproval;
+
+  const statusBadge = requiresOwnerApproval
+    ? { variant: 'amber', label: t.review.statusApprovalRequired }
+    : needsReview
+    ? { variant: 'amber', label: t.review.statusNeedsReview }
+    : canConfirm
+    ? { variant: 'teal', label: t.review.statusReady }
+    : { variant: 'neutral', label: t.review.statusDraft };
+
+  const items = Array.isArray(active.snapshot.items) ? active.snapshot.items : [];
+  const hasNewItem = items.some((it) => !it.sku_id && !it.variant_id);
+  const hasNegativeStockWarning = (active.validationWarnings || []).some((w) =>
+    String(w).toLowerCase().includes('stock') || String(w).toLowerCase().includes('negative')
+  );
+
+  const handleClarifySubmit = async (e) => {
+    e.preventDefault();
+    if (!clarifyAnswer.trim() || clarifying) return;
+    setClarifying(true);
+    try {
+      await onClarifyCandidate(active.candidateId, clarifyAnswer.trim(), active.revision);
+      setClarifyAnswer('');
+    } finally {
+      setClarifying(false);
+    }
+  };
+
+  const handleEditSubmit = async (e) => {
+    e.preventDefault();
+    if (savingEdit) return;
+    setSavingEdit(true);
+    try {
+      const updated = {
+        ...active.snapshot,
+        buyer_name: buyerName.trim(),
+        party_name: buyerName.trim(),
+        total_amount: totalAmount !== '' ? Number(totalAmount) : active.snapshot.total_amount,
+        amount_paid: amountPaid !== '' ? Number(amountPaid) : active.snapshot.amount_paid,
+        credit_amount: creditAmount !== '' ? Number(creditAmount) : active.snapshot.credit_amount,
+      };
+      await onReviewCandidate(
+        active.candidateId,
+        updated,
+        reviewNote.trim() || 'Reviewed in SpeakSphere workspace'
+      );
+      setIsEditing(false);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleApprove = async () => {
+    if (approving || !validationInfo?.policy_digest) return;
+    setApproving(true);
+    try {
+      await onApproveException(active.candidateId, active.revision, validationInfo.policy_digest);
+    } finally {
+      setApproving(false);
+    }
+  };
+
+  const handleConfirm = async () => {
+    if (confirming || !canConfirm) return;
+    setConfirming(true);
+    try {
+      await onConfirmSale(active);
+    } finally {
+      setConfirming(false);
+    }
+  };
+
+  const handleCancel = async () => {
+    if (cancelling) return;
+    setCancelling(true);
+    try {
+      await onCancelDraft(active);
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  return (
+    <section
+      aria-label={t.review.title}
+      className="bg-surface border border-stoneBorder rounded-xl p-4 sm:p-5 space-y-4"
+    >
+      {/* Queue switcher when multiple drafts are pending */}
+      {pending.length > 1 && (
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-2 border-b border-stoneBorder">
+          <span className="text-xs font-medium text-inkSecondary shrink-0">
+            {formatTemplate(t.review.queueCount, { count: pending.length })}
+          </span>
+          {pending.map((item, idx) => {
+            const snap = item.extracted_snapshot || item.candidate || {};
+            const isSelected = item.candidate_id === active.candidateId;
+            return (
+              <button
+                key={item.candidate_id}
+                type="button"
+                onClick={() => onSelectCandidate(item.candidate_id)}
+                className={`min-h-[36px] px-3 py-1 rounded-lg text-sm font-medium whitespace-nowrap border ${
+                  isSelected
+                    ? 'bg-tealBrand text-white border-tealBrand'
+                    : 'bg-surfaceMuted text-ink border-stoneBorder hover:bg-surfaceHover'
+                }`}
+              >
+                #{idx + 1} {snap.buyer_name || snap.party_name || t.review.walkIn}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Receipt Header */}
+      <div className="flex items-start justify-between gap-3 border-b border-stoneBorder pb-3">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={statusBadge.variant}>{statusBadge.label}</Badge>
+          </div>
+          <p className="text-sm text-inkSecondary">{t.review.customerLabel}</p>
+          <h2 className="text-lg font-semibold text-ink break-words">
+            {active.snapshot.buyer_name || active.snapshot.party_name || t.review.walkIn}
+          </h2>
+        </div>
+
+        <div className="text-right shrink-0">
+          <p className="text-sm text-inkSecondary">{t.review.totalAmount}</p>
+          <p className="text-2xl sm:text-[28px] font-semibold text-ink tabular-nums leading-tight">
+            {active.snapshot.total_amount == null
+              ? '—'
+              : formatInr(active.snapshot.total_amount, language)}
+          </p>
+        </div>
+      </div>
+
+      {/* Line Items Table */}
+      {items.length > 0 && (
+        <div className="space-y-2">
+          <h3 className="text-sm font-semibold text-inkSecondary">{t.review.itemsHeading}</h3>
+          <div className="border border-stoneBorder rounded-lg overflow-hidden">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-surfaceMuted text-inkSecondary border-b border-stoneBorder">
+                <tr>
+                  <th className="px-3 py-2 font-medium">{t.review.itemsHeading}</th>
+                  <th className="px-2 py-2 font-medium text-right">{t.review.qty}</th>
+                  <th className="px-2 py-2 font-medium text-right">{t.review.price}</th>
+                  <th className="px-3 py-2 font-medium text-right">{t.review.lineTotal}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stoneBorder">
+                {items.map((it, idx) => {
+                  const lineTotal =
+                    it.line_total ?? Number(it.quantity || 0) * Number(it.unit_price || 0);
+                  return (
+                    <tr key={idx}>
+                      <td className="px-3 py-2 font-medium text-ink">
+                        <div>{it.item_name}</div>
+                        {it.variant_label && (
+                          <div className="text-xs text-inkSecondary">{it.variant_label}</div>
+                        )}
+                      </td>
+                      <td className="px-2 py-2 text-right tabular-nums text-ink">
+                        {it.quantity} {it.unit || ''}
+                      </td>
+                      <td className="px-2 py-2 text-right tabular-nums text-inkSecondary">
+                        {it.unit_price != null ? formatInr(it.unit_price, language) : '—'}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums font-semibold text-ink">
+                        {formatInr(lineTotal, language)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Payment Split */}
+      <div className="grid grid-cols-2 gap-3 bg-surfaceMuted border border-stoneBorder rounded-lg p-3.5 text-sm">
+        <div>
+          <div className="text-inkSecondary">{t.review.paidAmount}</div>
+          <div className="text-base font-semibold text-ink tabular-nums mt-0.5">
+            {formatInr(active.snapshot.amount_paid ?? active.snapshot.cash_amount ?? 0, language)}
+          </div>
+        </div>
+        <div>
+          <div className="text-inkSecondary">{t.review.creditAmount}</div>
+          <div className="text-base font-semibold text-[#92400E] tabular-nums mt-0.5">
+            {formatInr(active.snapshot.credit_amount ?? 0, language)}
+          </div>
+        </div>
+      </div>
+
+      {/* Notices & Warnings */}
+      {hasNewItem && (
+        <p className="text-sm text-inkSecondary bg-surfaceMuted border border-stoneBorder rounded-lg px-3.5 py-2.5">
+          {t.review.newItemNotice}
+        </p>
+      )}
+
+      {hasNegativeStockWarning && (
+        <div className="bg-[#FEF3C7] border border-[#FCD34D] text-[#92400E] rounded-lg p-3.5 text-sm flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <div>
+            <div className="font-semibold">{t.review.stockWarningTitle}</div>
+            <div>{t.review.stockWarningBody}</div>
+          </div>
+        </div>
+      )}
+
+      {active.validationWarnings?.length > 0 && !hasNegativeStockWarning && (
+        <div className="bg-[#FEF3C7] border border-[#FCD34D] text-[#92400E] rounded-lg p-3.5 text-sm flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <div>{active.validationWarnings.join(', ')}</div>
+        </div>
+      )}
+
+      {/* Policy Exception Approval */}
+      {requiresOwnerApproval && (
+        <div className="bg-[#FEF3C7] border border-[#FCD34D] text-[#92400E] rounded-xl p-4 space-y-3 text-sm">
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <div className="font-semibold">{t.review.policyTitle}</div>
+              {validationInfo?.reasons?.length > 0 && (
+                <p className="mt-1">{validationInfo.reasons.join(', ')}</p>
+              )}
+            </div>
+          </div>
+          {validationInfo?.policy_digest && (
+            <button
+              type="button"
+              disabled={approving}
+              onClick={handleApprove}
+              className="min-h-[44px] px-4 py-2 rounded-lg bg-[#92400E] hover:bg-[#78350F] text-white font-semibold disabled:opacity-50"
+            >
+              {approving ? t.review.approving : t.review.approveException}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Clarification Question & Reply */}
+      {active.snapshot.clarification_question && (
+        <div className="bg-tealBrand-tint border border-[#B9D8D4] text-ink rounded-lg p-3.5 text-sm flex items-start gap-2.5">
+          <MessageSquare className="w-4 h-4 text-tealBrand shrink-0 mt-0.5" aria-hidden="true" />
+          <div>
+            <div className="font-semibold text-tealBrand">{t.review.clarificationLabel}</div>
+            <div className="mt-0.5">{active.snapshot.clarification_question}</div>
+          </div>
+        </div>
+      )}
+
+      {active.postingStatus === 'NEEDS_REVIEW' && (
+        <form onSubmit={handleClarifySubmit} className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="text"
+            value={clarifyAnswer}
+            onChange={(e) => setClarifyAnswer(e.target.value)}
+            placeholder={t.review.clarifyPlaceholder}
+            required
+            maxLength={1000}
+            className="flex-1 min-h-[44px] bg-surface border border-stoneBorder-strong rounded-lg px-3.5 py-2 text-base text-ink"
+          />
+          <button
+            type="submit"
+            disabled={clarifying}
+            className="min-h-[44px] px-4 py-2 rounded-lg border border-tealBrand text-tealBrand hover:bg-tealBrand-tint text-sm font-semibold shrink-0 disabled:opacity-50"
+          >
+            {clarifying ? t.review.sendingClarify : t.review.sendClarify}
+          </button>
+        </form>
+      )}
+
+      {/* Inline Edit Details (NO Modal Overlay) */}
+      {needsReview && (
+        <div className="pt-2 border-t border-stoneBorder">
+          {!isEditing ? (
+            <button
+              type="button"
+              onClick={() => setIsEditing(true)}
+              className="min-h-[44px] px-4 py-2 rounded-lg border border-stoneBorder bg-surface hover:bg-surfaceHover text-ink text-sm font-medium inline-flex items-center gap-2"
+            >
+              <Edit3 className="w-4 h-4 text-tealBrand" aria-hidden="true" />
+              <span>{t.review.editDetails}</span>
+            </button>
+          ) : (
+            <form onSubmit={handleEditSubmit} className="bg-surfaceMuted border border-stoneBorder rounded-xl p-4 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block text-sm font-medium text-ink">
+                  {t.review.buyerField}
+                  <input
+                    type="text"
+                    required
+                    value={buyerName}
+                    onChange={(e) => setBuyerName(e.target.value)}
+                    className="mt-1 w-full min-h-[44px] bg-surface border border-stoneBorder-strong rounded-lg px-3 py-2 text-base text-ink"
+                  />
+                </label>
+                <label className="block text-sm font-medium text-ink">
+                  {t.review.totalField}
+                  <input
+                    type="number"
+                    step="0.01"
+                    required
+                    value={totalAmount}
+                    onChange={(e) => setTotalAmount(e.target.value)}
+                    className="mt-1 w-full min-h-[44px] bg-surface border border-stoneBorder-strong rounded-lg px-3 py-2 text-base text-ink tabular-nums"
+                  />
+                </label>
+                <label className="block text-sm font-medium text-ink">
+                  {t.review.paidField}
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={amountPaid}
+                    onChange={(e) => setAmountPaid(e.target.value)}
+                    className="mt-1 w-full min-h-[44px] bg-surface border border-stoneBorder-strong rounded-lg px-3 py-2 text-base text-ink tabular-nums"
+                  />
+                </label>
+                <label className="block text-sm font-medium text-ink">
+                  {t.review.creditField}
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={creditAmount}
+                    onChange={(e) => setCreditAmount(e.target.value)}
+                    className="mt-1 w-full min-h-[44px] bg-surface border border-stoneBorder-strong rounded-lg px-3 py-2 text-base text-ink tabular-nums"
+                  />
+                </label>
+              </div>
+              <label className="block text-sm font-medium text-ink">
+                {t.review.noteField}
+                <input
+                  type="text"
+                  value={reviewNote}
+                  onChange={(e) => setReviewNote(e.target.value)}
+                  className="mt-1 w-full min-h-[44px] bg-surface border border-stoneBorder-strong rounded-lg px-3 py-2 text-base text-ink"
+                />
+              </label>
+              <div className="flex flex-wrap gap-2 justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={() => setIsEditing(false)}
+                  className="min-h-[44px] px-4 py-2 rounded-lg border border-stoneBorder bg-surface text-inkSecondary hover:text-ink text-sm font-medium"
+                >
+                  {t.review.cancelEdit}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="min-h-[44px] px-4 py-2 rounded-lg bg-tealBrand hover:bg-tealBrand-hover text-white text-sm font-semibold disabled:opacity-50"
+                >
+                  {savingEdit ? t.review.savingDetails : t.review.saveDetails}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
+
+      {/* Final Confirmation Gate */}
+      <div className="pt-3 border-t border-stoneBorder flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
+        <button
+          type="button"
+          disabled={cancelling || confirming}
+          onClick={handleCancel}
+          className="min-h-[48px] px-4 py-2.5 rounded-xl border border-stoneBorder bg-surface hover:bg-surfaceHover text-ink text-base font-medium disabled:opacity-50"
+        >
+          {cancelling ? t.review.cancelling : t.review.cancelDraft}
+        </button>
+
+        <button
+          type="button"
+          disabled={!canConfirm || confirming}
+          onClick={handleConfirm}
+          className="min-h-[48px] px-6 py-2.5 rounded-xl bg-tealBrand hover:bg-tealBrand-hover text-white text-base font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+          {confirming && <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" />}
+          <span>{confirming ? t.review.confirming : t.review.confirmSale}</span>
+        </button>
+      </div>
+    </section>
+  );
+}

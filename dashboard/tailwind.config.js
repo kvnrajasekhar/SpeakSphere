@@ -6,16 +6,35 @@ export default {
   ],
   theme: {
     extend: {
+      fontFamily: {
+        sans: ['var(--font-sans)'],
+      },
       colors: {
+        canvas: 'var(--bg-canvas)',
+        surface: 'var(--bg-surface)',
+        surfaceMuted: 'var(--bg-surface-muted)',
+        surfaceHover: 'var(--bg-surface-hover)',
+        ink: 'var(--text-primary)',
+        inkSecondary: 'var(--text-secondary)',
+        tealBrand: {
+          DEFAULT: 'var(--brand-primary)',
+          hover: 'var(--brand-primary-hover)',
+          tint: 'var(--brand-primary-tint)',
+        },
+        coralAccent: 'var(--brand-accent)',
+        stoneBorder: {
+          DEFAULT: 'var(--border-subtle)',
+          strong: 'var(--border-strong)',
+        },
         brand: {
-          50: '#f0fdf4',
-          100: '#dcfce7',
-          500: '#22c55e',
-          600: '#16a34a',
-          700: '#15803d',
-        }
-      }
+          50: '#E4F0EE',
+          100: '#C5E0DC',
+          500: '#17645F',
+          600: '#114E4A',
+          700: '#0D3C39',
+        },
+      },
     },
   },
   plugins: [],
-}
+};

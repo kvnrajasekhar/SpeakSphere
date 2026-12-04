@@ -1,63 +1,89 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { setOnUnauthorized } from './api/client';
 import {
-  fetchSession,
   fetchAuthConfig,
-  loginWithGoogle,
-  loginWithDemo,
-  onboardUser,
-  logoutUser,
-  updatePreferences,
   fetchOnboarding,
+  fetchSession,
+  loginWithDemo,
+  loginWithGoogle,
+  logoutUser,
+  onboardUser,
   saveOnboardingStep,
+  updatePreferences,
 } from './api/authApi';
 import {
-  fetchSummary,
-  fetchInventory,
-  fetchParties,
-  fetchTransactions,
-  fetchCandidates,
-  confirmCandidate,
   cancelCandidate,
   clarifyCandidate,
+  confirmCandidate,
+  extractTransaction,
+  fetchCandidates,
+  fetchInventory,
+  fetchParties,
+  fetchSummary,
+  fetchTransactions,
   reviewCandidate,
 } from './api/dashboardApi';
+import {
+  approveOwnerException,
+  cancelReversal,
+  commitCandidateWorkflow,
+  confirmReversal,
+  fetchWorkflowRecovery,
+  stageReversal,
+  validateCandidateWorkflow,
+} from './api/workflowApi';
 
 import Header from './components/layout/Header';
 import Footer from './components/layout/Footer';
 import AlertBanner from './components/common/AlertBanner';
+import LoadingSpinner from './components/common/LoadingSpinner';
 import OnboardingJourney from './components/auth/OnboardingJourney';
-import OnboardingModal from './components/auth/OnboardingModal';
+import AccountSettingsView from './components/auth/AccountSettingsView';
 
-import OverviewTab from './features/overview/OverviewTab';
-import CandidatesTab from './features/candidates/CandidatesTab';
+import VoiceWorkspace from './features/voice/VoiceWorkspace';
+import useLiveVoice from './features/voice/useLiveVoice';
 import TransactionsTab from './features/transactions/TransactionsTab';
 import InventoryTab from './features/inventory/InventoryTab';
 import ExtractorTab from './features/extractor/ExtractorTab';
+
+import { tFor } from './i18n/translations';
+import { normalizeLaunchLanguage } from './components/auth/onboardingCopy';
 
 export default function App() {
   const [session, setSession] = useState(null);
   const [loginError, setLoginError] = useState('');
   const [googleClientId, setGoogleClientId] = useState('');
   const [developmentLoginEnabled, setDevelopmentLoginEnabled] = useState(false);
-  const [showProfileModal, setShowProfileModal] = useState(false);
   const [onboarding, setOnboarding] = useState(null);
   const [startupError, setStartupError] = useState(false);
 
-  const [activeTab, setActiveTab] = useState('overview');
+  const [activeTab, setActiveTab] = useState('voice');
   const [summary, setSummary] = useState(null);
   const [inventory, setInventory] = useState([]);
   const [parties, setParties] = useState([]);
   const [transactions, setTransactions] = useState([]);
   const [candidates, setCandidates] = useState([]);
+  const [selectedCandidateId, setSelectedCandidateId] = useState('');
+  const [validationByCandidate, setValidationByCandidate] = useState({});
+  const [savedReceipt, setSavedReceipt] = useState(null);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [actionMessage, setActionMessage] = useState(null);
 
-  const MERCHANT_ID = session?.merchant_id || '';
+  // Stable request_id per (candidate_id, revision) for idempotent commit retries
+  const commitIntentIdsRef = useRef(new Map());
 
-  // Handle automatic 401 unauthorization
+  const MERCHANT_ID = session?.merchant_id || '';
+  const activeLanguage = normalizeLaunchLanguage(
+    session?.preferred_language || onboarding?.preferred_language || 'en'
+  );
+  const t = tFor(activeLanguage);
+
+  useEffect(() => {
+    document.documentElement.lang = activeLanguage;
+  }, [activeLanguage]);
+
   useEffect(() => {
     setOnUnauthorized(() => {
       setSession(null);
@@ -66,7 +92,6 @@ export default function App() {
     });
   }, []);
 
-  // Initialize session & auth config on mount
   useEffect(() => {
     fetchSession()
       .then((data) => {
@@ -81,82 +106,9 @@ export default function App() {
         if (cfg?.google_client_id) setGoogleClientId(cfg.google_client_id);
         setDevelopmentLoginEnabled(Boolean(cfg?.development_login_enabled));
       })
-      .catch(console.error);
+      .catch(() => {});
   }, []);
 
-  // Google OAuth Login handler
-  const handleGoogleLogin = async (credential) => {
-    try {
-      setLoginError('');
-      const userSession = await loginWithGoogle(credential);
-      const progress = await fetchOnboarding();
-      setSession(userSession);
-      setOnboarding(progress);
-    } catch (err) {
-      setLoginError(err.message || 'Google sign-in failed');
-    }
-  };
-
-  // Demo Login handler
-  const handleDemoLogin = async (event) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    try {
-      setLoginError('');
-      const userSession = await loginWithDemo(
-        form.get('username') || 'demo',
-        form.get('password') || ''
-      );
-      setSession(userSession);
-    } catch (err) {
-      setLoginError(err.message || 'Sign-in failed. Please verify credentials.');
-    }
-  };
-
-  // Onboarding completion handler
-  const handleOnboardComplete = async (profileData) => {
-    const updated = session.auth_provider === 'development'
-      ? { ...session, ...await updatePreferences(profileData) }
-      : await onboardUser(profileData);
-    setSession(updated);
-    setShowProfileModal(false);
-    setActionMessage({
-      type: 'success',
-      text: `Merchant setup complete! Welcome ${updated.business_name} to SpeakSphere.`,
-    });
-    // Trigger initial fetch immediately
-    if (updated.merchant_id) {
-      fetchDashboardData(updated.merchant_id);
-    }
-  };
-
-  const handleOnboardingStep = async (step, value) => {
-    const progress = await saveOnboardingStep(step, value);
-    setOnboarding(progress);
-    if (progress.session) setSession(progress.session);
-  };
-
-  // Logout handler
-  const handleLogout = async () => {
-    try { await logoutUser(); }
-    catch (err) {
-      setActionMessage({ type: 'error', text: err.message });
-      setLoginError(err.message);
-      return;
-    }
-    setSession(null);
-    setOnboarding(null);
-    try { setOnboarding(await fetchOnboarding()); }
-    catch { setStartupError(true); }
-    setShowProfileModal(false);
-    setSummary(null);
-    setInventory([]);
-    setParties([]);
-    setTransactions([]);
-    setCandidates([]);
-  };
-
-  // Fetch all dashboard data for the active merchant
   const fetchDashboardData = useCallback(async (merchantId) => {
     const targetId = merchantId || MERCHANT_ID;
     if (!targetId) return;
@@ -176,46 +128,223 @@ export default function App() {
       if (part) setParties(part);
       if (txns) setTransactions(txns);
       if (cands) setCandidates(cands);
-    } catch (err) {
-      console.error('Dashboard fetch error:', err);
     } finally {
       setRefreshing(false);
     }
   }, [MERCHANT_ID]);
 
-  // Polling effect every 8 seconds
+  const reconcileWorkflowState = useCallback(async () => {
+    if (!MERCHANT_ID) return;
+    try {
+      const recovered = await fetchWorkflowRecovery();
+      if (Array.isArray(recovered?.transactions)) {
+        setTransactions(recovered.transactions);
+      }
+      await fetchDashboardData(MERCHANT_ID);
+    } catch {
+      await fetchDashboardData(MERCHANT_ID);
+    }
+  }, [MERCHANT_ID, fetchDashboardData]);
+
+  const handleCandidateEvent = useCallback((event) => {
+    if (event.type === 'candidate.updated') {
+      setSelectedCandidateId(event.candidate_id || '');
+      setSavedReceipt(null);
+      setCandidates((prev) => {
+        const nextRow = {
+          candidate_id: event.candidate_id,
+          revision: event.revision,
+          snapshot_sha256: event.revision,
+          posting_status: event.status,
+          extracted_snapshot: event.candidate,
+          validation_status: event.candidate?.validation_status,
+          validation_warnings: event.candidate?.validation_warnings,
+        };
+        const exists = prev.some((c) => c.candidate_id === event.candidate_id);
+        return exists
+          ? prev.map((c) => (c.candidate_id === event.candidate_id ? { ...c, ...nextRow } : c))
+          : [nextRow, ...prev];
+      });
+    } else if (event.type === 'candidate.validation') {
+      setValidationByCandidate((prev) => ({
+        ...prev,
+        [event.candidate_id]: event,
+      }));
+    }
+  }, []);
+
+  const handleCandidateResult = useCallback((msg) => {
+    if (msg.error) {
+      setActionMessage({ type: 'error', text: t.review.statusNeedsReview });
+      reconcileWorkflowState();
+      return;
+    }
+    const result = msg.result || {};
+    if (result.transaction_id) {
+      setSavedReceipt({
+        transactionId: result.transaction_id,
+        totalAmount: result.total_amount ?? null,
+        partyName: result.party_name || '',
+      });
+      setActionMessage({
+        type: 'success',
+        text: `${t.review.statusSaved} (${result.transaction_id})`,
+      });
+    }
+    fetchDashboardData();
+  }, [fetchDashboardData, reconcileWorkflowState, t.review.statusNeedsReview, t.review.statusSaved]);
+
+  const live = useLiveVoice({
+    enabled: Boolean(session && !session.needs_onboarding && MERCHANT_ID),
+    onCandidateEvent: handleCandidateEvent,
+    onCandidateResult: handleCandidateResult,
+    onRecoveryNeeded: reconcileWorkflowState,
+  });
+
   useEffect(() => {
     if (!session || session.needs_onboarding || !MERCHANT_ID) return;
     fetchDashboardData(MERCHANT_ID);
-    const interval = setInterval(() => fetchDashboardData(MERCHANT_ID), 8000);
+    const interval = setInterval(() => fetchDashboardData(MERCHANT_ID), 12000);
     return () => clearInterval(interval);
   }, [session, MERCHANT_ID, fetchDashboardData]);
 
-  // Candidate Actions
-  const handleConfirmCandidate = async (candidateId) => {
+  const handleGoogleLogin = async (credential) => {
     try {
-      const data = await confirmCandidate(MERCHANT_ID, candidateId);
-      setActionMessage({
-        type: 'success',
-        text: `Transaction committed! Txn ID: ${data.txn_id}`,
-      });
-      fetchDashboardData();
-    } catch (e) {
-      setActionMessage({
-        type: 'error',
-        text: `Commit failed: ${e.message}`,
-      });
+      setLoginError('');
+      const userSession = await loginWithGoogle(credential);
+      const progress = await fetchOnboarding();
+      setSession(userSession);
+      setOnboarding(progress);
+    } catch (err) {
+      setLoginError(err.message || 'Google sign-in failed');
     }
   };
 
-  const handleCancelCandidate = async (candidateId) => {
+  const handleDemoLogin = async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
     try {
-      await cancelCandidate(MERCHANT_ID, candidateId);
-      setActionMessage({
-        type: 'info',
-        text: 'Candidate marked as CANCELLED.',
+      setLoginError('');
+      const userSession = await loginWithDemo(
+        form.get('username') || 'demo',
+        form.get('password') || ''
+      );
+      setSession(userSession);
+    } catch (err) {
+      setLoginError(err.message || 'Sign-in failed. Please verify credentials.');
+    }
+  };
+
+  const handleOnboardingStep = async (step, value) => {
+    const progress = await saveOnboardingStep(step, value);
+    setOnboarding(progress);
+    if (progress.session) setSession(progress.session);
+  };
+
+  const handleSaveProfile = async (profileData) => {
+    const updated = await onboardUser(profileData);
+    setSession(updated);
+    setActionMessage({ type: 'success', text: t.account.savedSuccess });
+  };
+
+  const handleSavePreferences = async (prefs) => {
+    const updated = await updatePreferences(prefs);
+    setSession((prev) => (prev ? { ...prev, ...updated } : prev));
+    setActionMessage({ type: 'success', text: t.account.savedSuccess });
+  };
+
+  const handleLogout = async () => {
+    live.endSession();
+    try {
+      await logoutUser();
+    } catch (err) {
+      setActionMessage({ type: 'error', text: err.message });
+      setLoginError(err.message);
+      return;
+    }
+    setSession(null);
+    setOnboarding(null);
+    try {
+      setOnboarding(await fetchOnboarding());
+    } catch {
+      setStartupError(true);
+    }
+    setSummary(null);
+    setInventory([]);
+    setParties([]);
+    setTransactions([]);
+    setCandidates([]);
+    setSavedReceipt(null);
+    setValidationByCandidate({});
+    setActiveTab('voice');
+  };
+
+  const getStableRequestId = (candidateId, revision) => {
+    const key = `${candidateId}:${revision || 'latest'}`;
+    if (!commitIntentIdsRef.current.has(key)) {
+      commitIntentIdsRef.current.set(key, crypto.randomUUID());
+    }
+    return commitIntentIdsRef.current.get(key);
+  };
+
+  const handleConfirmSale = async (candidate) => {
+    const requestId = getStableRequestId(candidate.candidateId, candidate.revision);
+    try {
+      let result;
+      if (candidate.revision && /^[a-f0-9]{64}$/.test(candidate.revision)) {
+        try {
+          const val = await validateCandidateWorkflow(candidate.candidateId, candidate.revision);
+          setValidationByCandidate((prev) => ({ ...prev, [candidate.candidateId]: val }));
+          if (val.status === 'REQUIRES_OWNER_APPROVAL') {
+            setActionMessage({ type: 'info', text: t.review.policyTitle });
+            return;
+          }
+          result = await commitCandidateWorkflow(candidate.candidateId, candidate.revision, requestId);
+        } catch (workflowErr) {
+          if (workflowErr.status === 503) {
+            setActionMessage({ type: 'info', text: t.voice.errors.checkingSaved });
+            await reconcileWorkflowState();
+            return;
+          }
+          throw workflowErr;
+        }
+      } else {
+        result = await confirmCandidate(MERCHANT_ID, candidate.candidateId);
+      }
+
+      const txnId = result.transaction_id || result.txn_id;
+      setSavedReceipt({
+        transactionId: txnId,
+        totalAmount: candidate.snapshot?.total_amount ?? null,
+        partyName: candidate.snapshot?.buyer_name || candidate.snapshot?.party_name || '',
       });
-      fetchDashboardData();
+      setActionMessage({
+        type: 'success',
+        text: `${t.review.statusSaved}${txnId ? ` (${txnId})` : ''}`,
+      });
+      await fetchDashboardData();
+    } catch (e) {
+      setActionMessage({ type: 'error', text: e.message });
+      await reconcileWorkflowState();
+    }
+  };
+
+  const handleApproveException = async (candidateId, revision, policyDigest) => {
+    try {
+      const updated = await approveOwnerException(candidateId, revision, policyDigest);
+      setValidationByCandidate((prev) => ({ ...prev, [candidateId]: updated }));
+      setActionMessage({ type: 'success', text: t.review.statusReady });
+    } catch (e) {
+      setActionMessage({ type: 'error', text: e.message });
+      await reconcileWorkflowState();
+    }
+  };
+
+  const handleCancelDraft = async (candidate) => {
+    try {
+      await cancelCandidate(MERCHANT_ID, candidate.candidateId);
+      setActionMessage({ type: 'info', text: t.review.statusCancelled });
+      await fetchDashboardData();
     } catch (e) {
       setActionMessage({ type: 'error', text: e.message });
     }
@@ -226,9 +355,9 @@ export default function App() {
       const data = await clarifyCandidate(candidateId, answer, revision);
       setActionMessage({
         type: 'info',
-        text: data.question || 'Reply saved. Review updated details before confirming.',
+        text: data.question || t.review.statusReady,
       });
-      fetchDashboardData();
+      await fetchDashboardData();
     } catch (e) {
       setActionMessage({ type: 'error', text: e.message });
     }
@@ -239,22 +368,47 @@ export default function App() {
       const data = await reviewCandidate(candidateId, candidateFacts, note);
       setActionMessage({
         type: 'info',
-        text: data.review_resolved
-          ? 'Review saved. Check details and confirm.'
-          : data.detail || 'Still requires review.',
+        text: data.review_resolved ? t.review.statusReady : data.detail || t.review.statusNeedsReview,
       });
-      fetchDashboardData();
+      await fetchDashboardData();
     } catch (e) {
       setActionMessage({ type: 'error', text: e.message });
     }
   };
 
+  const handleFallbackTextSubmit = async (rawText) => {
+    const data = await extractTransaction({
+      merchantId: MERCHANT_ID,
+      businessName: session?.business_name,
+      demoText: rawText,
+    });
+    if (data?.staged_candidates?.[0]?.candidate_id) {
+      setSelectedCandidateId(data.staged_candidates[0].candidate_id);
+      setSavedReceipt(null);
+    }
+    await fetchDashboardData();
+  };
+
   if (loading || (!onboarding && !startupError)) {
-    return <main className="min-h-screen bg-slate-950 text-slate-100 grid place-items-center"><p role="status">SpeakSphere…</p></main>;
+    return (
+      <main className="min-h-screen bg-canvas text-ink grid place-items-center p-6">
+        <LoadingSpinner size="lg" text="SpeakSphere…" />
+      </main>
+    );
   }
 
   if (startupError) {
-    return <main className="min-h-screen bg-slate-950 text-slate-100 grid place-items-center p-5"><button onClick={() => window.location.reload()} className="p-4 rounded-lg border border-slate-700">Could not load SpeakSphere. Try again.</button></main>;
+    return (
+      <main className="min-h-screen bg-canvas text-ink grid place-items-center p-6">
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="min-h-[48px] px-5 py-3 rounded-xl border border-stoneBorder-strong bg-surface hover:bg-surfaceHover text-base font-medium text-ink"
+        >
+          Could not load SpeakSphere. Try again.
+        </button>
+      </main>
+    );
   }
 
   if (!session || session.needs_onboarding) {
@@ -273,18 +427,12 @@ export default function App() {
     );
   }
 
-  return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">
-      {/* Post-OAuth Onboarding Modal or Settings Modal */}
-      {showProfileModal && (
-        <OnboardingModal
-          session={session}
-          onComplete={handleOnboardComplete}
-          onCancel={() => setShowProfileModal(false)}
-        />
-      )}
+  const pendingCount = candidates.filter(
+    (c) => c.posting_status !== 'POSTED' && c.posting_status !== 'CANCELLED'
+  ).length;
 
-      {/* Top Navigation */}
+  return (
+    <div className="min-h-screen bg-canvas text-ink flex flex-col font-sans" lang={activeLanguage}>
       <Header
         session={session}
         activeTab={activeTab}
@@ -292,57 +440,95 @@ export default function App() {
         refreshing={refreshing}
         onRefresh={() => fetchDashboardData()}
         onLogout={handleLogout}
-        onOpenProfile={() => setShowProfileModal(true)}
+        connectionState={live.connectionState}
+        pendingCount={pendingCount}
+        t={t}
       />
 
-      {/* Global Alert Notification Banner */}
       <AlertBanner
         actionMessage={actionMessage}
         onClose={() => setActionMessage(null)}
       />
 
-      {/* Main Content View */}
-      <main className="flex-1 p-3 sm:p-5 md:p-6 max-w-7xl w-full mx-auto space-y-4 sm:space-y-6">
-        {activeTab === 'overview' && (
-          <OverviewTab
+      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 sm:py-6">
+        {activeTab === 'voice' && (
+          <VoiceWorkspace
+            live={live}
             summary={summary}
-            parties={parties}
-            inventory={inventory}
             candidates={candidates}
-            onConfirmCandidate={handleConfirmCandidate}
-            onCancelCandidate={handleCancelCandidate}
+            selectedCandidateId={selectedCandidateId}
+            onSelectCandidate={setSelectedCandidateId}
+            validationByCandidate={validationByCandidate}
+            savedReceipt={savedReceipt}
+            onClearSavedReceipt={() => setSavedReceipt(null)}
+            onApproveException={handleApproveException}
+            onConfirmSale={handleConfirmSale}
+            onCancelDraft={handleCancelDraft}
             onClarifyCandidate={handleClarifyCandidate}
             onReviewCandidate={handleReviewCandidate}
+            onFallbackTextSubmit={handleFallbackTextSubmit}
+            language={activeLanguage}
+            t={t}
           />
         )}
 
-        {activeTab === 'candidates' && (
-          <CandidatesTab
+        {activeTab === 'activity' && (
+          <TransactionsTab
+            transactions={transactions}
             candidates={candidates}
-            onConfirmCandidate={handleConfirmCandidate}
+            parties={parties}
+            onOpenVoiceReview={() => setActiveTab('voice')}
+            onStageReversal={stageReversal}
+            onConfirmReversal={async (cid, rev, reqId) => {
+              const res = await confirmReversal(cid, rev, reqId);
+              setActionMessage({
+                type: 'success',
+                text: `${t.activity.statusReversed} (${res.transaction_id})`,
+              });
+              await fetchDashboardData();
+            }}
+            onCancelReversal={cancelReversal}
+            language={activeLanguage}
+            t={t}
           />
-        )}
-
-        {activeTab === 'transactions' && (
-          <TransactionsTab transactions={transactions} />
         )}
 
         {activeTab === 'inventory' && (
-          <InventoryTab inventory={inventory} />
+          <InventoryTab
+            inventory={inventory}
+            onOpenVoice={() => setActiveTab('voice')}
+            language={activeLanguage}
+            t={t}
+          />
         )}
 
-        {activeTab === 'demo' && (
+        {activeTab === 'extract' && (
           <ExtractorTab
             session={session}
             merchantId={MERCHANT_ID}
             onExtractionSuccess={() => fetchDashboardData()}
-            onNavigateTab={(tab) => setActiveTab(tab)}
+            onOpenVoiceReview={(candId) => {
+              setSelectedCandidateId(candId);
+              setSavedReceipt(null);
+              setActiveTab('voice');
+            }}
+            language={activeLanguage}
+            t={t}
+          />
+        )}
+
+        {activeTab === 'account' && (
+          <AccountSettingsView
+            session={session}
+            onSaveProfile={handleSaveProfile}
+            onSavePreferences={handleSavePreferences}
+            onLogout={handleLogout}
+            t={t}
           />
         )}
       </main>
 
-      {/* Global Footer */}
-      <Footer />
+      <Footer t={t} />
     </div>
   );
 }

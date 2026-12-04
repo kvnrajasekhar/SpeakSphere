@@ -1,88 +1,124 @@
-import { apiFetch } from './client';
+import { apiClient, toApiError } from './client';
 
 export async function fetchSummary(merchantId) {
-  const res = await apiFetch(`/api/v1/dashboard/summary?merchant_id=${encodeURIComponent(merchantId)}`);
-  return res.ok ? await res.json() : null;
+  try {
+    const { data } = await apiClient.get('/api/v1/dashboard/summary', {
+      params: { merchant_id: merchantId },
+    });
+    return data;
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchInventory(merchantId) {
-  const res = await apiFetch(`/api/v1/dashboard/inventory?merchant_id=${encodeURIComponent(merchantId)}`);
-  return res.ok ? await res.json() : [];
+  try {
+    const { data } = await apiClient.get('/api/v1/dashboard/inventory', {
+      params: { merchant_id: merchantId },
+    });
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
 }
 
 export async function fetchParties(merchantId) {
-  const res = await apiFetch(`/api/v1/dashboard/parties?merchant_id=${encodeURIComponent(merchantId)}`);
-  return res.ok ? await res.json() : [];
+  try {
+    const { data } = await apiClient.get('/api/v1/dashboard/parties', {
+      params: { merchant_id: merchantId },
+    });
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
 }
 
-export async function fetchTransactions(merchantId) {
-  const res = await apiFetch(`/api/v1/dashboard/transactions?merchant_id=${encodeURIComponent(merchantId)}`);
-  return res.ok ? await res.json() : [];
+export async function fetchTransactions(merchantId, limit = 50) {
+  try {
+    const { data } = await apiClient.get('/api/v1/dashboard/transactions', {
+      params: { merchant_id: merchantId, limit },
+    });
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
 }
 
 export async function fetchCandidates(merchantId) {
-  const res = await apiFetch(`/api/v1/dashboard/candidates?merchant_id=${encodeURIComponent(merchantId)}`);
-  return res.ok ? await res.json() : [];
+  try {
+    const { data } = await apiClient.get('/api/v1/dashboard/candidates', {
+      params: { merchant_id: merchantId },
+    });
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
 }
 
 export async function confirmCandidate(merchantId, candidateId) {
-  const res = await apiFetch('/api/v1/dashboard/candidates/confirm', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  try {
+    const { data } = await apiClient.post('/api/v1/dashboard/candidates/confirm', {
       merchant_id: merchantId,
       candidate_id: candidateId,
       confirmed_by: merchantId,
-    }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.detail || 'Held for review');
+    });
+    return data;
+  } catch (err) {
+    throw toApiError(err, 'Held for review');
   }
-  return data;
 }
 
 export async function cancelCandidate(merchantId, candidateId) {
-  const res = await apiFetch('/api/v1/dashboard/candidates/cancel', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  try {
+    const { data } = await apiClient.post('/api/v1/dashboard/candidates/cancel', {
       merchant_id: merchantId,
       candidate_id: candidateId,
       confirmed_by: merchantId,
-    }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.detail || 'Unable to cancel candidate');
+    });
+    return data;
+  } catch (err) {
+    throw toApiError(err, 'Unable to cancel candidate');
   }
-  return data;
 }
 
 export async function clarifyCandidate(candidateId, answer, revision) {
-  const res = await apiFetch(`/api/v1/dashboard/candidates/${candidateId}/clarify`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ answer, revision }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.detail || 'Unable to save clarification reply.');
+  try {
+    const { data } = await apiClient.post(`/api/v1/dashboard/candidates/${encodeURIComponent(candidateId)}/clarify`, {
+      answer,
+      revision,
+    });
+    return data;
+  } catch (err) {
+    throw toApiError(err, 'Unable to save clarification reply.');
   }
-  return data;
 }
 
 export async function reviewCandidate(candidateId, candidateFacts, note) {
-  const res = await apiFetch(`/api/v1/dashboard/candidates/${candidateId}/review`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ candidate: candidateFacts, note }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.detail || 'Still requires review.');
+  try {
+    const { data } = await apiClient.post(`/api/v1/dashboard/candidates/${encodeURIComponent(candidateId)}/review`, {
+      candidate: candidateFacts,
+      note,
+    });
+    return data;
+  } catch (err) {
+    throw toApiError(err, 'Still requires review.');
   }
-  return data;
+}
+
+export async function fetchInvoicePdfBlob(txnId) {
+  try {
+    const response = await apiClient.get(`/api/v1/dashboard/transactions/${encodeURIComponent(txnId)}/invoice`, {
+      responseType: 'blob',
+    });
+    const disposition = response.headers?.['content-disposition'] || '';
+    const match = disposition.match(/filename="?([^";]+)"?/i);
+    return {
+      blob: response.data,
+      filename: match?.[1] || `invoice-${txnId}.pdf`,
+    };
+  } catch (err) {
+    throw toApiError(err, 'Invoice unavailable');
+  }
 }
 
 export async function extractTransaction({ merchantId, businessName, audioFile, demoText }) {
@@ -93,23 +129,20 @@ export async function extractTransaction({ merchantId, businessName, audioFile, 
     stage: true,
   };
 
-  let response;
-  if (audioFile) {
-    const form = new FormData();
-    Object.entries(fields).forEach(([k, v]) => form.append(k, v));
-    form.append('file', audioFile);
-    response = await apiFetch('/api/v1/extract/media', { method: 'POST', body: form });
-  } else {
-    response = await apiFetch('/api/v1/extract/text', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...fields, raw_text: demoText }),
+  try {
+    if (audioFile) {
+      const form = new FormData();
+      Object.entries(fields).forEach(([k, v]) => form.append(k, String(v)));
+      form.append('file', audioFile);
+      const { data } = await apiClient.post('/api/v1/extract/media', form);
+      return data;
+    }
+    const { data } = await apiClient.post('/api/v1/extract/text', {
+      ...fields,
+      raw_text: demoText,
     });
+    return data;
+  } catch (err) {
+    throw toApiError(err, 'Extraction failed');
   }
-
-  const data = await response.json();
-  if (!response.ok) {
-    throw new Error(data.detail || 'Extraction failed');
-  }
-  return data;
 }

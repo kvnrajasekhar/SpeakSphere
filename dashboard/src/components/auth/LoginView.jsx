@@ -1,10 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 
-export default function LoginView({ copy, googleClientId, developmentLoginEnabled, onDemoLogin, onGoogleLogin, loginError }) {
+export default function LoginView({
+  copy,
+  googleClientId,
+  developmentLoginEnabled,
+  onDemoLogin,
+  onGoogleLogin,
+  loginError,
+}) {
   const [showDemoForm, setShowDemoForm] = useState(false);
   const [retry, setRetry] = useState(0);
   const [loadFailed, setLoadFailed] = useState(false);
   const container = useRef(null);
+
   useEffect(() => {
     if (!googleClientId) return;
     let attempts = 0;
@@ -12,12 +20,18 @@ export default function LoginView({ copy, googleClientId, developmentLoginEnable
     const interval = setInterval(() => {
       if (window.google?.accounts?.id && container.current) {
         clearInterval(interval);
-        window.google.accounts.id.initialize({ client_id: googleClientId,
-          callback: (response) => onGoogleLogin(response.credential) });
+        window.google.accounts.id.initialize({
+          client_id: googleClientId,
+          callback: (response) => onGoogleLogin(response.credential),
+        });
         container.current.replaceChildren();
         window.google.accounts.id.renderButton(container.current, {
-          theme: 'filled_black', size: 'large', shape: 'pill', width: 280,
-          text: 'continue_with', locale: copy.locale.split('-')[0],
+          theme: 'outline',
+          size: 'large',
+          shape: 'pill',
+          width: 280,
+          text: 'continue_with',
+          locale: copy.locale.split('-')[0],
         });
       } else if (++attempts >= 50) {
         clearInterval(interval);
@@ -26,31 +40,86 @@ export default function LoginView({ copy, googleClientId, developmentLoginEnable
     }, 200);
     return () => clearInterval(interval);
   }, [googleClientId, onGoogleLogin, copy.locale, retry]);
+
   return (
     <div className="space-y-5">
       {googleClientId ? (
-        <div ref={container} id="google-signin-btn" className="min-h-[44px] flex items-center">
-          <span className="text-sm text-slate-400">{copy.googleLoading}</span>
+        <div
+          ref={container}
+          id="google-signin-btn"
+          className="min-h-[48px] flex items-center"
+        >
+          <span className="text-base text-inkSecondary">{copy.googleLoading}</span>
         </div>
-      ) : <p className="text-sm text-slate-400">{copy.googleUnavailable}</p>}
-      {loadFailed && <button onClick={() => setRetry(retry + 1)} className="text-sm underline">{copy.saveError} {copy.retry}</button>}
-      {loginError && <p role="alert" className="text-sm text-rose-300">{copy.saveError}</p>}
+      ) : (
+        <p className="text-base text-inkSecondary bg-surface border border-stoneBorder rounded-xl p-4">
+          {copy.googleUnavailable}
+        </p>
+      )}
+
+      {loadFailed && (
+        <button
+          type="button"
+          onClick={() => setRetry(retry + 1)}
+          className="min-h-[44px] px-3 py-2 text-base font-medium text-tealBrand underline rounded-lg hover:bg-surfaceHover"
+        >
+          {copy.saveError} {copy.retry}
+        </button>
+      )}
+
+      {loginError && (
+        <p role="alert" className="text-base text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-4 py-3">
+          {loginError || copy.saveError}
+        </p>
+      )}
+
       {developmentLoginEnabled && (
-        <div className="pt-6 border-t border-slate-800">
-          <p className="text-xs text-slate-400 mb-3">{copy.demoHint}</p>
+        <div className="pt-6 border-t border-stoneBorder">
+          <p className="text-sm text-inkSecondary mb-3">{copy.demoHint}</p>
           {!showDemoForm ? (
-            <button onClick={() => setShowDemoForm(true)} className="text-sm underline">{copy.demo}</button>
+            <button
+              type="button"
+              onClick={() => setShowDemoForm(true)}
+              className="min-h-[44px] px-4 py-2 rounded-lg border border-stoneBorder bg-surface text-base font-medium text-ink hover:bg-surfaceHover"
+            >
+              {copy.demo}
+            </button>
           ) : (
-            <form onSubmit={onDemoLogin} className="space-y-3 text-left max-w-sm">
-              <label className="block text-sm">{copy.username}
-                <input name="username" autoComplete="username" defaultValue="demo" required className="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg p-3" />
+            <form onSubmit={onDemoLogin} className="space-y-4 text-left max-w-sm bg-surface p-5 rounded-xl border border-stoneBorder">
+              <label className="block text-base font-medium text-ink">
+                {copy.username}
+                <input
+                  name="username"
+                  autoComplete="username"
+                  defaultValue="demo"
+                  required
+                  className="mt-1.5 w-full bg-surface border border-stoneBorder-strong rounded-lg px-3.5 py-3 text-base text-ink"
+                />
               </label>
-              <label className="block text-sm">{copy.password}
-                <input name="password" autoComplete="current-password" type="password" required className="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg p-3" />
+              <label className="block text-base font-medium text-ink">
+                {copy.password}
+                <input
+                  name="password"
+                  autoComplete="current-password"
+                  type="password"
+                  required
+                  className="mt-1.5 w-full bg-surface border border-stoneBorder-strong rounded-lg px-3.5 py-3 text-base text-ink"
+                />
               </label>
-              <div className="flex gap-3">
-                <button type="submit" className="bg-emerald-400 text-slate-950 rounded-lg p-3">{copy.next}</button>
-                <button type="button" onClick={() => setShowDemoForm(false)}>{copy.cancel}</button>
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="submit"
+                  className="min-h-[48px] px-5 py-2.5 bg-tealBrand hover:bg-tealBrand-hover text-white font-semibold rounded-lg text-base"
+                >
+                  {copy.next}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDemoForm(false)}
+                  className="min-h-[48px] px-4 py-2.5 rounded-lg border border-stoneBorder text-base font-medium text-inkSecondary hover:bg-surfaceHover"
+                >
+                  {copy.cancel}
+                </button>
               </div>
             </form>
           )}

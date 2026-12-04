@@ -1,20 +1,80 @@
+/* hallmark: v2-app-screen · theme: ivory-teal-coral (palette 4) · font: Noto Sans + Telugu + Devanagari */
+/* critique: palette 4 user-confirmed tokens with semantic state separation and zero overlays */
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-body {
-  margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-  background-color: #020617;
-  color: #f8fafc;
-  overflow-x: hidden;
+:root {
+  --bg-canvas: #F3EEE8;
+  --bg-surface: #FFFFFF;
+  --bg-surface-muted: #FAF7F3;
+  --bg-surface-hover: #EFE8DF;
+
+  --brand-primary: #17645F;
+  --brand-primary-hover: #114E4A;
+  --brand-primary-tint: #E4F0EE;
+  --brand-accent: #FF6845;
+
+  --text-primary: #202C2B;
+  --text-secondary: #52635F;
+
+  --border-subtle: #DDD4C8;
+  --border-strong: #BFB4A6;
+
+  --status-success: #15803D;
+  --status-success-bg: #ECFDF5;
+  --status-success-border: #A7F3D0;
+
+  --status-warning: #92400E;
+  --status-warning-bg: #FEF3C7;
+  --status-warning-border: #FDE68A;
+
+  --status-danger: #B91C1C;
+  --status-danger-bg: #FEF2F2;
+  --status-danger-border: #FECACA;
+
+  --focus-ring: #17645F;
+  --font-sans: 'Noto Sans', 'Noto Sans Telugu', 'Noto Sans Devanagari', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
-/* Hide scrollbar for horizontal tabs on mobile */
+html,
+body {
+  margin: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  line-height: 1.55;
+  overflow-x: clip;
+  text-rendering: optimizeLegibility;
+}
+
+/* Instant keyboard focus visibility */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  transition: none;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hide scrollbar for horizontal tabs on narrow screens */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

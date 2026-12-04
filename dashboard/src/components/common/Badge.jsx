@@ -1,18 +1,22 @@
 import React from 'react';
 
-export default function Badge({ children, variant = 'sky', className = '' }) {
+export default function Badge({ children, variant = 'neutral', className = '' }) {
   const styles = {
-    emerald: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20',
-    amber: 'bg-amber-500/10 text-amber-400 border-amber-500/30',
-    rose: 'bg-rose-500/10 text-rose-400 border-rose-500/20',
-    sky: 'bg-sky-500/10 text-sky-400 border-sky-500/30',
-    slate: 'bg-slate-500/10 text-slate-400 border-slate-500/20',
+    teal: 'bg-tealBrand-tint text-tealBrand border-[#B9D8D4]',
+    emerald: 'bg-[#ECFDF5] text-[#15803D] border-[#A7F3D0]',
+    amber: 'bg-[#FEF3C7] text-[#92400E] border-[#FCD34D]',
+    rose: 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]',
+    sky: 'bg-[#E0F2FE] text-[#075985] border-[#BAE6FD]',
+    slate: 'bg-surfaceMuted text-inkSecondary border-stoneBorder',
+    neutral: 'bg-surfaceMuted text-inkSecondary border-stoneBorder',
   };
 
-  const selectedStyle = styles[variant] || styles.sky;
+  const selectedStyle = styles[variant] || styles.neutral;
 
   return (
-    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border tracking-wider uppercase inline-flex items-center gap-1 ${selectedStyle} ${className}`}>
+    <span
+      className={`px-2.5 py-0.5 rounded-full text-xs font-medium border inline-flex items-center gap-1.5 leading-snug ${selectedStyle} ${className}`}
+    >
       {children}
     </span>
   );
