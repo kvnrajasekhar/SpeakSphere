@@ -139,6 +139,10 @@ class Settings(BaseModel):
     ])
     GOOGLE_CLIENT_ID: Optional[str] = Field(default_factory=lambda: get_secret("GOOGLE_CLIENT_ID"))
     DASHBOARD_SESSION_SECRET: str = Field(default_factory=lambda: get_secret("DASHBOARD_SESSION_SECRET", ""))
+    DASHBOARD_SESSION_MAX_AGE: int = Field(
+        default_factory=lambda: int(os.getenv("DASHBOARD_SESSION_MAX_AGE", "2592000")),
+        ge=3600, le=7776000, validate_default=True,
+    )
     DASHBOARD_DEMO_USERNAME: str = Field(default_factory=lambda: os.getenv("DASHBOARD_DEMO_USERNAME", "demo"))
     DASHBOARD_DEMO_PASSWORD: str = Field(default_factory=lambda: os.getenv("DASHBOARD_DEMO_PASSWORD", ""))
     DASHBOARD_DEMO_MERCHANT_ID: str = Field(default_factory=lambda: os.getenv("DASHBOARD_DEMO_MERCHANT_ID", ""))

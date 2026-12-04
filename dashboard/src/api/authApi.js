@@ -46,11 +46,11 @@ export async function loginWithDemo(username, password) {
   return data;
 }
 
-export async function onboardUser({ name, phone_number, business_name }) {
+export async function onboardUser({ name, phone_number, business_name, preferred_language, script_preference }) {
   const res = await apiFetch('/api/v1/auth/onboard', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, phone_number, business_name }),
+    body: JSON.stringify({ name, phone_number, business_name, preferred_language, script_preference }),
   });
   const data = await res.json();
   if (!res.ok) {
@@ -61,8 +61,40 @@ export async function onboardUser({ name, phone_number, business_name }) {
 }
 
 export async function logoutUser() {
-  try {
-    await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'same-origin' });
-  } catch (_) {}
+  const res = await apiFetch('/api/v1/auth/logout', { method: 'POST' });
+  if (!res.ok && res.status !== 401) throw new Error('Sign-out failed. Please try again.');
   setCsrfToken('');
+}
+
+export async function updatePreferences({ preferred_language, script_preference }) {
+  const res = await apiFetch('/api/v1/auth/settings', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ preferred_language, script_preference }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || 'Could not save preferences');
+  return data;
+}
+
+export async function fetchOnboarding() {
+  const res = await fetch('/api/v1/auth/onboarding', { credentials: 'same-origin' });
+  if (!res.ok) throw new Error('Could not load onboarding');
+  const data = await res.json();
+  setCsrfToken(data.csrf_token);
+  return data;
+}
+
+export async function saveOnboardingStep(step, value) {
+  const res = await apiFetch('/api/v1/auth/onboarding', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ step, value }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    const error = new Error(data.detail || 'Could not save onboarding');
+    error.status = res.status;
+    throw error;
+  }
+  setCsrfToken(data.csrf_token);
+  return data;
 }

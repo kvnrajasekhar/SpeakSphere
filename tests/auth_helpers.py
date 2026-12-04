@@ -14,7 +14,7 @@ def configure_demo(monkeypatch, merchant_id):
         DASHBOARD_DEMO_MERCHANT_ID=merchant_id, INTERNAL_SEND_TOKEN=SEND_TOKEN,
         WHATSAPP_DEMO_PHONE_MAP=json.dumps({merchant_id: merchant_id}),
         META_APP_SECRET=META_SECRET, TRUSTED_ORIGINS=["http://testserver"],
-        ENVIRONMENT="development").items():
+        ENVIRONMENT="development", GOOGLE_CLIENT_ID=None).items():
         monkeypatch.setattr(settings, name, value)
 
 

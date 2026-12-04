@@ -45,6 +45,7 @@ class PostgresLedgerAdapter:
             source_event_id,
             candidate,
             candidate_index=index,
+            source_channel="DASHBOARD",
             ttl=expires_at - datetime.now(timezone.utc),
             db=self.db,
         )

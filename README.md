@@ -24,7 +24,7 @@ python3 -m venv .venv
 (cd dashboard && npm ci && npm run build)
 ```
 
-On the prepared development Mac, `scripts/run_postgres_demo.py` launches the local dashboard after `DATABASE_URL` points to the isolated local database and `POSTGRES_DEMO_PHONE` identifies the approved demo merchant. Open `http://127.0.0.1:8180/dashboard/`. [DEMO.md](DEMO.md) has the existing walkthrough. Dashboard identity migration remains pending.
+On the prepared development Mac, `scripts/run_postgres_demo.py` launches the local dashboard after `DATABASE_URL` points to the isolated local database and `POSTGRES_DEMO_PHONE` identifies the legacy seeded demo merchant. Open `http://127.0.0.1:8180/dashboard/`. [DEMO.md](DEMO.md) has the existing walkthrough. New Google accounts use verified subject identity and optional contact phone; see [identity/session setup and legacy-account reconciliation](docs/IDENTITY_AND_SESSIONS.md). Password demo entry is local development only.
 
 ## Transaction path
 

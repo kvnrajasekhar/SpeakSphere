@@ -26,7 +26,7 @@ The existing `deploy.sh` supplies legacy GCP settings. Prepare explicit PostgreS
 | --- | --- |
 | Persistence | `DATABASE_BACKEND=postgres`, `DATABASE_URL` |
 | Runtime | `ENVIRONMENT=production`; use the platform's `PORT` |
-| Dashboard | `DASHBOARD_SESSION_SECRET`, `DASHBOARD_DEMO_USERNAME`, `DASHBOARD_DEMO_PASSWORD`, existing `DASHBOARD_DEMO_MERCHANT_ID` |
+| Dashboard | `GOOGLE_CLIENT_ID`, stable `DASHBOARD_SESSION_SECRET` (32+ characters), optional `DASHBOARD_SESSION_MAX_AGE` (default 30 days). Development password login is disabled in production. |
 | Browser access | `TRUSTED_ORIGINS` containing the exact public HTTPS origin |
 | Extraction | `GEMINI_API_KEY`; optional `GEMINI_MODEL` and `GEMINI_FALLBACK_MODEL` |
 | Service outbound | Separate `INTERNAL_SEND_TOKEN` |
@@ -41,7 +41,7 @@ The provided instance connection name is `speaksphere:asia-south1:speaksphere`. 
 1. Install [the schema](../models/postgres_schema.sql) in the selected empty database.
 2. Give the application a dedicated runtime role with the privileges described in [PostgreSQL setup](POSTGRES_MIGRATION.md).
 3. Configure the approved Cloud SQL Auth Proxy/socket connection or direct TCP connection with `sslmode=verify-full` and its CA.
-4. Create or transfer approved demo merchants and configure their UUIDs for dashboard access.
+4. Reconcile existing merchant ownership using verified Google subjects before enabling registration. See [identity and sessions](IDENTITY_AND_SESSIONS.md). A bounded hosted judge sandbox is separate work.
 5. Exercise the complete flow in the approved isolated database before production cutover.
 
 Every application connection sets the trusted merchant context. Queries from a restricted login without `app.merchant_id` can legitimately return zero rows because of row-level security. Use the authorized merchant UUID when inspecting its data:

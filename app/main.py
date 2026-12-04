@@ -26,11 +26,17 @@ def create_app() -> FastAPI:
     from app.core.security import install_security
     install_security(app)
 
-    # Root redirect to WhatsApp
+    from pathlib import Path
+    from fastapi.staticfiles import StaticFiles
+    dashboard_dist = Path(__file__).resolve().parent.parent / "dashboard" / "dist"
+    if dashboard_dist.exists():
+        app.mount("/dashboard", StaticFiles(directory=str(dashboard_dist), html=True), name="dashboard")
+
+    # Start the dashboard sign-in journey.
     @app.get("/", include_in_schema=False)
     async def root_redirect():
         return RedirectResponse(
-            url=settings.whatsapp_chat_url,
+            url="/dashboard/",
             status_code=status.HTTP_307_TEMPORARY_REDIRECT
         )
 

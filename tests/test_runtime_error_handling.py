@@ -93,6 +93,7 @@ def test_onboarding_database_failure_is_not_reported_as_success(monkeypatch):
         lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("db-secret")),
     )
     session = {
+        "google_sub": "verified-sub", "auth_provider": "google",
         "user_email": "owner@example.com",
         "user_name": "Owner",
         "csrf_token": "csrf",
@@ -118,6 +119,7 @@ def test_onboarding_missing_postgres_url_is_not_reported_as_success(monkeypatch)
     monkeypatch.setattr(security.settings, "DATABASE_BACKEND", "postgres")
     monkeypatch.setattr(security.settings, "DATABASE_URL", None)
     session = {
+        "google_sub": "verified-sub", "auth_provider": "google",
         "user_email": "owner@example.com",
         "csrf_token": "csrf",
         "needs_onboarding": True,

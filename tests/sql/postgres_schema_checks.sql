@@ -62,8 +62,10 @@ BEGIN
     IF kind='SALE_INVOICE' THEN
         INSERT INTO transaction_items(merchant_id,transaction_id,product_id,item_description,quantity,unit,unit_price)
         VALUES(mid,tid,product,'Cotton Shirt',quantity,'pieces',200);
-        INSERT INTO party_balance_movements(merchant_id,transaction_id,party_id,balance_type,amount_delta)
-        VALUES(mid,tid,party,'RECEIVABLE',credit);
+        IF credit > 0 THEN
+            INSERT INTO party_balance_movements(merchant_id,transaction_id,party_id,balance_type,amount_delta)
+            VALUES(mid,tid,party,'RECEIVABLE',credit);
+        END IF;
     ELSIF kind='UDHAAR_COLLECTION' THEN
         INSERT INTO party_balance_movements(merchant_id,transaction_id,party_id,balance_type,amount_delta)
         VALUES(mid,tid,party,'RECEIVABLE',-paid);
@@ -81,7 +83,11 @@ BEGIN
         VALUES(mid,jid,'UPI','UPI',paid,0);
         IF kind='SALE_INVOICE' THEN
             INSERT INTO journal_lines(merchant_id,journal_entry_id,account_code,account_name,debit,credit)
-            VALUES(mid,jid,'AR','Receivable',credit,0),(mid,jid,'SALES','Sales',0,total);
+            VALUES(mid,jid,'SALES','Sales',0,total);
+            IF credit > 0 THEN
+                INSERT INTO journal_lines(merchant_id,journal_entry_id,account_code,account_name,debit,credit)
+                VALUES(mid,jid,'AR','Receivable',credit,0);
+            END IF;
         ELSE
             INSERT INTO journal_lines(merchant_id,journal_entry_id,account_code,account_name,debit,credit)
             VALUES(mid,jid,'AR','Receivable',0,paid);

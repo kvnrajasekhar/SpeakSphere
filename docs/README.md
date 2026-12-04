@@ -8,6 +8,7 @@ The current application uses the PostgreSQL adapter when `DATABASE_BACKEND=postg
 | [PostgreSQL setup and migration](POSTGRES_MIGRATION.md) | Prepare a database, configure the adapter, preserve and transfer existing data |
 | [Tests and verified results](TESTING.md) | Reproduce automated checks and understand verification limits |
 | [Security and API access](P0_APPLICATION_INTEGRATION.md) | Sessions, CSRF, merchant isolation, and authorization |
+| [Identity and sessions](IDENTITY_AND_SESSIONS.md) | Google subject login, optional phone, language/script settings, legacy reconciliation, and WebSocket authentication |
 | [Confirmation and invoice contracts](CONFIRMATION_PDF_INTERFACE.md) | Service interfaces, API endpoints, committed invoice data, artifact retries |
 | [Deployment requirements](DASHBOARD_DEPLOYMENT.md) | Correct revision, runtime configuration, Cloud SQL, GCS, and release checks |
 | [PostgreSQL schema](../models/postgres_schema.sql) | Fresh-install DDL shared with the deployment team |

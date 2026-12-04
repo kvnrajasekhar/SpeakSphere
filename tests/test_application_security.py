@@ -1,7 +1,7 @@
 """HTTP auth, cookie, CSRF, CORS and response redaction tests without cloud calls."""
 import logging
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from app.core.security import install_security, router, NoQueryAccessLog
 from app.api.v1.dashboard_endpoints import router as dashboard
@@ -51,7 +51,7 @@ def test_tampered_cookie_and_restricted_merchant(secure_client):
 def test_cookie_flags_logout_and_disabled_credentials(secure_client, monkeypatch):
     response = sign_in(secure_client)
     cookie = response.headers["set-cookie"].lower()
-    assert "httponly" in cookie and "samesite=strict" in cookie and "max-age=3600" in cookie
+    assert "httponly" in cookie and "samesite=strict" in cookie and "max-age=2592000" in cookie
     assert secure_client.post("/api/v1/auth/logout").status_code == 200
     assert secure_client.get("/api/v1/auth/session").status_code == 401
     monkeypatch.setattr(settings, "DASHBOARD_DEMO_PASSWORD", "")
@@ -64,8 +64,13 @@ def test_production_session_is_secure(monkeypatch):
     app = FastAPI()
     install_security(app)
     app.include_router(router, prefix="/api/v1")
+    @app.get("/cookie-probe")
+    def cookie_probe(request: Request):
+        request.session["probe"] = True
+        return {}
     client = TestClient(app, base_url="https://testserver")
-    assert "secure" in sign_in(client).headers["set-cookie"].lower()
+    assert "secure" in client.get("/cookie-probe").headers["set-cookie"].lower()
+    assert client.post("/api/v1/auth/login", json={"username": "demo", "password": PASSWORD}).status_code == 403
 
 
 def test_cors_exact_allowlist(secure_client):

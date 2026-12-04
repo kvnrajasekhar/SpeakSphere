@@ -45,12 +45,13 @@ def _source(
 ):
     row = conn.execute(
         """INSERT INTO workflow_messages
-        (merchant_id,sender_phone,source_channel,external_message_id,message_type,source_payload)
-        VALUES(%s,%s,%s,%s,%s,%s)
+        (merchant_id,sender_phone,actor_merchant_id,source_channel,external_message_id,message_type,source_payload)
+        VALUES(%s,%s,%s,%s,%s,%s,%s)
         ON CONFLICT (merchant_id,source_channel,external_message_id) DO NOTHING RETURNING id""",
         (
             merchant["id"],
-            merchant["phone_e164"],
+            merchant["phone_e164"] if channel.upper() == "WHATSAPP" else None,
+            merchant["id"] if channel.upper() != "WHATSAPP" else None,
             channel.upper(),
             event_id,
             message_type,
@@ -252,12 +253,14 @@ def review_candidate(
             )
         row = conn.execute(
             """UPDATE transaction_candidates SET extracted_snapshot=%s,revision=revision+1,
-            posting_status=%s,latest_review_note=%s,reviewed_by_phone=%s WHERE merchant_id=%s AND id=%s RETURNING *""",
+            posting_status=%s,latest_review_note=%s,reviewed_by_phone=%s,reviewed_by_merchant_id=%s
+            WHERE merchant_id=%s AND id=%s RETURNING *""",
             (
                 Jsonb(tx.model_dump(mode="json")),
                 posting.value,
                 review_note,
-                merchant["phone_e164"],
+                merchant["phone_e164"] if str(reviewed_by) != str(merchant["id"]) else None,
+                merchant["id"] if str(reviewed_by) == str(merchant["id"]) else None,
                 merchant_id,
                 candidate_id,
             ),
@@ -458,17 +461,19 @@ def _confirm_and_commit(
                 raise rules.HeldForReviewError(
                     ["Repayment exceeds outstanding receivable"]
                 )
-        channel = "DASHBOARD" if request_id.startswith("dashboard:") else "WHATSAPP"
+        channel = "DASHBOARD" if str(confirmed_by) == str(merchant["id"]) else "WHATSAPP"
         source = _source(conn, merchant, request_id, channel, "interactive_button")
         decision = conn.execute(
             """INSERT INTO confirmations(merchant_id,candidate_id,source_message_id,request_id,
-            action,actor_phone,candidate_revision,expected_snapshot_sha256) VALUES(%s,%s,%s,%s,'CONFIRM',%s,%s,%s) RETURNING id""",
+            action,actor_phone,actor_merchant_id,candidate_revision,expected_snapshot_sha256)
+            VALUES(%s,%s,%s,%s,'CONFIRM',%s,%s,%s,%s) RETURNING id""",
             (
                 merchant_id,
                 candidate_id,
                 source,
                 request_id,
-                merchant["phone_e164"],
+                merchant["phone_e164"] if channel == "WHATSAPP" else None,
+                merchant["id"] if channel == "DASHBOARD" else None,
                 candidate["revision"],
                 candidate["snapshot_sha256"],
             ),
@@ -697,16 +702,19 @@ def cancel_candidate(
                 posting_status="CANCELLED",
             )
         event = confirmation_request_id or f"cancel:{candidate_id}"
-        source = _source(conn, merchant, event, "DASHBOARD", "interactive_button")
+        channel = "DASHBOARD" if str(cancelled_by) == str(merchant["id"]) else "WHATSAPP"
+        source = _source(conn, merchant, event, channel, "interactive_button")
         conn.execute(
             """INSERT INTO confirmations(merchant_id,candidate_id,source_message_id,request_id,action,
-            actor_phone,candidate_revision,expected_snapshot_sha256) VALUES(%s,%s,%s,%s,'CANCEL',%s,%s,%s)""",
+            actor_phone,actor_merchant_id,candidate_revision,expected_snapshot_sha256)
+            VALUES(%s,%s,%s,%s,'CANCEL',%s,%s,%s,%s)""",
             (
                 merchant_id,
                 candidate_id,
                 source,
                 event,
-                merchant["phone_e164"],
+                merchant["phone_e164"] if channel == "WHATSAPP" else None,
+                merchant["id"] if channel == "DASHBOARD" else None,
                 row["revision"],
                 row["snapshot_sha256"],
             ),

@@ -7,6 +7,9 @@ import {
   loginWithDemo,
   onboardUser,
   logoutUser,
+  updatePreferences,
+  fetchOnboarding,
+  saveOnboardingStep,
 } from './api/authApi';
 import {
   fetchSummary,
@@ -23,7 +26,7 @@ import {
 import Header from './components/layout/Header';
 import Footer from './components/layout/Footer';
 import AlertBanner from './components/common/AlertBanner';
-import LoginView from './components/auth/LoginView';
+import OnboardingJourney from './components/auth/OnboardingJourney';
 import OnboardingModal from './components/auth/OnboardingModal';
 
 import OverviewTab from './features/overview/OverviewTab';
@@ -36,7 +39,10 @@ export default function App() {
   const [session, setSession] = useState(null);
   const [loginError, setLoginError] = useState('');
   const [googleClientId, setGoogleClientId] = useState('');
+  const [developmentLoginEnabled, setDevelopmentLoginEnabled] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [onboarding, setOnboarding] = useState(null);
+  const [startupError, setStartupError] = useState(false);
 
   const [activeTab, setActiveTab] = useState('overview');
   const [summary, setSummary] = useState(null);
@@ -53,7 +59,11 @@ export default function App() {
 
   // Handle automatic 401 unauthorization
   useEffect(() => {
-    setOnUnauthorized(() => setSession(null));
+    setOnUnauthorized(() => {
+      setSession(null);
+      setOnboarding(null);
+      fetchOnboarding().then(setOnboarding).catch(() => setStartupError(true));
+    });
   }, []);
 
   // Initialize session & auth config on mount
@@ -61,13 +71,15 @@ export default function App() {
     fetchSession()
       .then((data) => {
         if (data) setSession(data);
+        return fetchOnboarding().then(setOnboarding);
       })
-      .catch(console.error)
+      .catch(() => setStartupError(true))
       .finally(() => setLoading(false));
 
     fetchAuthConfig()
       .then((cfg) => {
         if (cfg?.google_client_id) setGoogleClientId(cfg.google_client_id);
+        setDevelopmentLoginEnabled(Boolean(cfg?.development_login_enabled));
       })
       .catch(console.error);
   }, []);
@@ -77,37 +89,13 @@ export default function App() {
     try {
       setLoginError('');
       const userSession = await loginWithGoogle(credential);
+      const progress = await fetchOnboarding();
       setSession(userSession);
+      setOnboarding(progress);
     } catch (err) {
       setLoginError(err.message || 'Google sign-in failed');
     }
   };
-
-  // Google Sign-In button injection
-  useEffect(() => {
-    if (session || !googleClientId) return;
-    const interval = setInterval(() => {
-      if (window.google?.accounts?.id) {
-        clearInterval(interval);
-        window.google.accounts.id.initialize({
-          client_id: googleClientId,
-          callback: (resp) => handleGoogleLogin(resp.credential),
-        });
-        const container = document.getElementById('google-signin-btn');
-        if (container) {
-          container.innerHTML = '';
-          window.google.accounts.id.renderButton(container, {
-            theme: 'filled_black',
-            size: 'large',
-            shape: 'pill',
-            width: 280,
-            text: 'continue_with',
-          });
-        }
-      }
-    }, 200);
-    return () => clearInterval(interval);
-  }, [session, googleClientId]);
 
   // Demo Login handler
   const handleDemoLogin = async (event) => {
@@ -127,7 +115,9 @@ export default function App() {
 
   // Onboarding completion handler
   const handleOnboardComplete = async (profileData) => {
-    const updated = await onboardUser(profileData);
+    const updated = session.auth_provider === 'development'
+      ? { ...session, ...await updatePreferences(profileData) }
+      : await onboardUser(profileData);
     setSession(updated);
     setShowProfileModal(false);
     setActionMessage({
@@ -140,10 +130,24 @@ export default function App() {
     }
   };
 
+  const handleOnboardingStep = async (step, value) => {
+    const progress = await saveOnboardingStep(step, value);
+    setOnboarding(progress);
+    if (progress.session) setSession(progress.session);
+  };
+
   // Logout handler
   const handleLogout = async () => {
-    await logoutUser();
+    try { await logoutUser(); }
+    catch (err) {
+      setActionMessage({ type: 'error', text: err.message });
+      setLoginError(err.message);
+      return;
+    }
     setSession(null);
+    setOnboarding(null);
+    try { setOnboarding(await fetchOnboarding()); }
+    catch { setStartupError(true); }
     setShowProfileModal(false);
     setSummary(null);
     setInventory([]);
@@ -245,12 +249,24 @@ export default function App() {
     }
   };
 
-  // If not logged in, render Login view
-  if (!session) {
+  if (loading || (!onboarding && !startupError)) {
+    return <main className="min-h-screen bg-slate-950 text-slate-100 grid place-items-center"><p role="status">SpeakSphere…</p></main>;
+  }
+
+  if (startupError) {
+    return <main className="min-h-screen bg-slate-950 text-slate-100 grid place-items-center p-5"><button onClick={() => window.location.reload()} className="p-4 rounded-lg border border-slate-700">Could not load SpeakSphere. Try again.</button></main>;
+  }
+
+  if (!session || session.needs_onboarding) {
     return (
-      <LoginView
-        googleClientId={googleClientId}
+      <OnboardingJourney
+        progress={onboarding}
+        session={session}
+        onSave={handleOnboardingStep}
+        onCancel={handleLogout}
         onGoogleLogin={handleGoogleLogin}
+        googleClientId={googleClientId}
+        developmentLoginEnabled={developmentLoginEnabled}
         onDemoLogin={handleDemoLogin}
         loginError={loginError}
       />
@@ -260,11 +276,11 @@ export default function App() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">
       {/* Post-OAuth Onboarding Modal or Settings Modal */}
-      {(session.needs_onboarding || showProfileModal) && (
+      {showProfileModal && (
         <OnboardingModal
           session={session}
           onComplete={handleOnboardComplete}
-          onCancel={session.needs_onboarding ? handleLogout : () => setShowProfileModal(false)}
+          onCancel={() => setShowProfileModal(false)}
         />
       )}
 

@@ -69,9 +69,9 @@ if dashboard_dist.exists():
 
 @app.get("/", include_in_schema=False)
 async def root_redirect():
-    """Redirect root visitors directly to the WhatsApp ERP conversational bot."""
+    """Start the dashboard sign-in journey."""
     return RedirectResponse(
-        url=settings.whatsapp_chat_url,
+        url="/dashboard/",
         status_code=status.HTTP_307_TEMPORARY_REDIRECT
     )
 

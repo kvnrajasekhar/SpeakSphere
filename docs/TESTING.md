@@ -93,3 +93,49 @@ The running local API was exercised with the configured Gemini credential and Po
 Invoice download returned a PDF with original total ₹10,000, paid ₹2,000, and due ₹8,000. A PDF-ledger request staged no candidate. The actual `../voice-telugu.mp3` file was uploaded with staging disabled and reached Gemini. Model output still requires review before any later posting.
 
 The final restart exposed a launcher import-order bug. It was corrected, covered by a separate-process regression test, and rechecked with HTTP 200 login, PostgreSQL health metadata, and preserved totals. The dashboard login page was also opened in Chrome. These checks used local HTTP APIs.
+
+## 2026-12-04 identity/session verification
+
+The area 1 implementation passed 57 affected tests, including real PostgreSQL 17
+identity checks using a non-owner/non-BYPASSRLS runtime role. These cover Google
+subject lookup with a changed email and preserved merchant ID, optional phone,
+preference persistence, tenant isolation, and phone-free dashboard review,
+confirmation retry, commit, and cancellation. Google verification is mocked;
+these results do not establish real OAuth acceptance.
+
+The complete fresh-install schema and SQL assertion suite passed in a separate
+disposable PostgreSQL 17 database. The SQL fixture was corrected to omit zero
+receivable and journal rows for a fully paid sale. The dashboard production build
+and `git diff --check` passed. No populated database was migrated.
+
+See [identity/session contracts and reproducible commands](IDENTITY_AND_SESSIONS.md).
+Interactive browser layout and hosted Google sign-in remain unverified.
+
+## Guided onboarding verification (2026-12-04)
+
+The first-use flow now asks only for language, then Google sign-in, then name,
+business name, and optional phone on separate screens. Each answer is a separate
+CSRF-protected session update; script follows language automatically.
+
+- 62 affected Python tests passed, including the guided step order, CSRF/origins,
+  forbidden extra fields, refresh/resume, subject isolation, final-step retry,
+  and restricted-role PostgreSQL creation through the guided endpoints.
+- The dashboard production build passed.
+- `tests/onboarding_browser_checks.cjs` passed English, Hindi, Telugu, and Tamil
+  flows in headless Chrome. Checks cover one visible question, localized prompts,
+  refresh/resume, Back, invalid-phone recovery, optional-phone skip, replay/mute,
+  missing-language-voice fallback, and no horizontal overflow at 320/1440px.
+- Google, API responses, and speech are simulated in the browser checks. Real
+  database integration is covered separately by `tests/test_identity_postgres.py`.
+  Real Google sign-in, actual device audio, and native-language editorial review
+  remain unverified. Browser voices depend on the installed/device voices.
+
+To repeat browser checks, build the dashboard, start a local Vite preview, make
+Playwright available to Node, and run:
+
+```bash
+ONBOARDING_PREVIEW_URL=http://127.0.0.1:4174/dashboard/ node tests/onboarding_browser_checks.cjs
+```
+
+The checks use installed Chrome by default (`PLAYWRIGHT_CHANNEL` can select
+another installed channel). They do not install a browser or contact Google.
