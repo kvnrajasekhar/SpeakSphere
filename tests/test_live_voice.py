@@ -100,7 +100,8 @@ def test_queue_capacity_and_real_adk_lifecycle(monkeypatch):
         await agent.start()
         for _ in range(64): agent.queue.send_content(types.Content(parts=[types.Part(text='test')]))
         with pytest.raises(asyncio.QueueFull): agent.queue.send_content(types.Content(parts=[]))
-        assert len(agent.agent.tools) == 2
+        assert {tool.__name__ for tool in agent.agent.tools} == {
+            'resolve_or_stage_item','validate_split_payment_and_credit','commit_transaction','revert_transaction','inventory'}
         await agent.close()
         assert agent.queue.closed
     asyncio.run(check())
@@ -162,5 +163,33 @@ def test_tool_proposal_never_commits(monkeypatch):
         retry = await tools.propose_transaction(candidate, context)
         assert retry['candidate_id'] == result['candidate_id']
         assert ledger.post_count == 0 and len(ledger.rows) == 1
-        assert not hasattr(tools, 'commit_transaction')
+        denied = await tools.commit_transaction(result['candidate_id'],result['revision'])
+        assert denied['status'] == 'CONFIRMATION_REQUIRED'
+        assert ledger.post_count == 0
     asyncio.run(check())
+
+
+def test_session_limit_reports_recovery_and_cleans_up(client,monkeypatch):
+    monkeypatch.setattr(live,'create_live_agent',FakeAgent)
+    monkeypatch.setattr(live,'MAX_SESSION_SECONDS',0.05)
+    sign_in(client)
+    with client.websocket_connect('/api/v1/voice/live',headers={'Origin':'http://testserver'}) as ws:
+        assert ws.receive_json()['type']=='session.ready'
+        event=ws.receive_json()
+        assert event['type']=='session.expired' and event['retryable']
+        assert event['recovery_url']=='/api/v1/workflow/recovery'
+
+
+def test_audio_turn_telemetry_over_socket(client,monkeypatch):
+    monkeypatch.setattr(live,'create_live_agent',FakeAgent)
+    sign_in(client)
+    with client.websocket_connect('/api/v1/voice/live',headers={'Origin':'http://testserver'}) as ws:
+        ws.receive_json()
+        ws.send_json({'type':'speech.end'})
+        ws.send_bytes(b'\x00\x01'*100)
+        assert ws.receive_json()['type']=='audio'
+        ws.receive_bytes()
+        event=ws.receive_json()
+        assert event['type']=='telemetry' and event['latency_ms']>=0
+        assert event['interrupted'] is False and event['tool_trace']==[]
+        ws.send_json({'type':'session.end'})

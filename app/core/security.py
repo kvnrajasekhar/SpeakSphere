@@ -80,6 +80,7 @@ def dashboard_identity(request: Request) -> SessionIdentity:
     identity = _session_identity(request)
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         _csrf(request)
+    request.state.projection_merchant_id = identity.merchant_id
     return identity
 
 
@@ -324,8 +325,8 @@ def onboard(payload: OnboardRequest, request: Request):
                     (clean_name, clean_biz, phone, payload.preferred_language, payload.script_preference, merchant_id, subject))
             else:
                 conn.execute("""INSERT INTO merchants
-                    (id,google_sub,owner_email,owner_name,business_name,phone_e164,is_approved,preferred_language,script_preference)
-                    VALUES(%s,%s,%s,%s,%s,%s,true,%s,%s)""",
+                    (id,google_sub,owner_email,owner_name,business_name,phone_e164,is_approved,preferred_language,script_preference,stock_policy)
+                    VALUES(%s,%s,%s,%s,%s,%s,true,%s,%s,'WARN_ALLOW')""",
                     (merchant_id, subject, request.session["user_email"], clean_name, clean_biz,
                      phone, payload.preferred_language, payload.script_preference))
     except psycopg.errors.UniqueViolation:

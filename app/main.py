@@ -10,7 +10,13 @@ async def lifespan(app):
     from app.services.confirmation import configure_confirmation
     from app.services.persistence import confirmation_adapter
     configure_confirmation(confirmation_adapter())
-    yield
+    from app.services.projection_dispatcher import dispatcher
+    if runtime_settings.DATABASE_BACKEND == 'postgres':
+        await dispatcher.start()
+    try:
+        yield
+    finally:
+        await dispatcher.close()
 
 
 def create_app() -> FastAPI:
@@ -26,6 +32,15 @@ def create_app() -> FastAPI:
 
     from app.core.security import install_security
     install_security(app)
+
+    @app.middleware('http')
+    async def recover_projections(request, call_next):
+        response = await call_next(request)
+        merchant_id = getattr(request.state, 'projection_merchant_id', None)
+        if merchant_id:
+            from app.services.projection_dispatcher import dispatcher
+            dispatcher.wake(merchant_id)
+        return response
 
     from pathlib import Path
     from fastapi.staticfiles import StaticFiles
@@ -54,6 +69,8 @@ def create_app() -> FastAPI:
 
     # Mount API routes
     app.include_router(api_router, prefix=settings.API_V1_STR)
+    from app.api.v1.live_endpoints import live_voice
+    app.add_api_websocket_route('/ws/live', live_voice)
 
     return app
 

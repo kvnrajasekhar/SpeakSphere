@@ -73,7 +73,8 @@ class Settings(BaseModel):
     # ==========================================================================
     # Google AI & Gemini Models
     # ==========================================================================
-    GEMINI_API_KEY: Optional[str] = Field(default_factory=lambda: get_secret("GEMINI_API_KEY"))
+    GEMINI_API_KEY: Optional[str] = Field(default_factory=lambda: None
+        if os.getenv('GOOGLE_GENAI_USE_VERTEXAI','').lower() == 'true' else get_secret("GEMINI_API_KEY"))
     GEMINI_LIVE_MODEL: str = Field(default_factory=lambda: os.getenv("GEMINI_LIVE_MODEL", ""))
     ROUTER_MODEL: str = Field(default_factory=lambda: os.getenv("ROUTER_MODEL", "gemini-3.5-flash-lite"))
     EXTRACTOR_MODEL: str = Field(default_factory=lambda: os.getenv("EXTRACTOR_MODEL", "gemini-3.8-flash"))

@@ -14,3 +14,6 @@ api_router.include_router(auth_router)
 
 from app.api.v1.live_endpoints import router as live_router
 api_router.include_router(live_router)
+
+from app.api.v1.workflow_endpoints import router as workflow_router
+api_router.include_router(workflow_router)

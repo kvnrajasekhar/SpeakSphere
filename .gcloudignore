@@ -1,0 +1,9 @@
+.gcloudignore
+.git
+#!include:.gitignore
+.agents
+.codex
+mcp.json
+output
+tmp
+dashboard

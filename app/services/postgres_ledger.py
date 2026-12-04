@@ -153,6 +153,16 @@ def stage_candidate(
         if old:
             return _staged(old, source_message_id, True)
         tx, posting = _assessed(candidate, merchant)
+        if posting == PostingStatus.PENDING_CONFIRMATION:
+            from app.services.catalog_resolution import bind_catalog
+            try:
+                tx = bind_catalog(conn, merchant_id, tx)
+                tx, posting = _assessed(tx, merchant)
+            except rules._Hold as exc:
+                tx.validation_status = "NEEDS_REVIEW"
+                tx.requires_review = True
+                tx.validation_warnings.extend(exc.reasons)
+                posting = PostingStatus.NEEDS_REVIEW
         if tx.schema_version != "1.1":
             raise rules.ValidationFailedError(["Schema 1.1 is required"])
         row = conn.execute(
@@ -195,7 +205,7 @@ def confirmation_holds(merchant_id, candidate_id, *, db=None, now=None):
             return snap.validation_warnings or ["Candidate requires review"]
         try:
             plan = rules._plan_from_snapshot(snap, now.astimezone(rules.IST).date())
-            products, _ = _catalog(conn, merchant_id, plan, preview=True)
+            products, _ = _catalog(conn, merchant_id, plan, snapshot=snap, preview=True)
         except (rules._Hold, rules._Reject) as exc:
             return list(exc.reasons)
         if plan.kind != "sale":
@@ -236,6 +246,12 @@ def review_candidate(
         if old["snapshot_sha256"] != expected_snapshot_sha256:
             raise rules.StaleConfirmationError("Candidate revision changed")
         tx, posting = _assessed(corrected_candidate, merchant)
+        if posting == PostingStatus.PENDING_CONFIRMATION:
+            from app.services.catalog_resolution import bind_catalog
+            try:
+                tx, posting = _assessed(bind_catalog(conn, merchant_id, tx), merchant)
+            except rules._Hold as exc:
+                raise rules.ValidationFailedError(exc.reasons) from exc
         if posting == PostingStatus.REJECTED:
             raise rules.ValidationFailedError(tx.validation_warnings)
         if old["extracted_snapshot"] == tx.model_dump(mode="json"):
@@ -264,41 +280,11 @@ def review_candidate(
         return _staged(row, str(row["source_message_id"]))
 
 
-def _catalog(conn, merchant_id, plan, *, preview=False):
+def _catalog(conn, merchant_id, plan, *, snapshot, preview=False):
+    from app.services.catalog_resolution import resolve_item
     lock = "" if preview else " FOR UPDATE"
-    rows = conn.execute(
-        "SELECT * FROM products WHERE merchant_id=%s AND is_active ORDER BY id" + lock,
-        (merchant_id,),
-    ).fetchall()
-    products = {str(r["id"]): {**r, "item_name": r["product_name"]} for r in rows}
-    resolved = {}
-    for line in plan.lines:
-        try:
-            key = rules._resolve_one(
-                line.item_name, products, ("item_name", "aliases", "sku_code"), "product"
-            )
-        except rules._Hold as h:
-            if "not auto-creating" in str(h) and plan.kind == "stock_added":
-                if preview:
-                    continue
-                sku_code = f"SKU-{uuid5(NAMESPACE_URL, rules._norm(line.item_name)).hex[:20]}"
-                new_row = conn.execute(
-                    """INSERT INTO products
-                    (merchant_id, sku_code, product_name, unit, default_unit_price, is_active)
-                    VALUES (%s, %s, %s, %s, %s, true)
-                    ON CONFLICT (merchant_id, sku_code) DO UPDATE SET is_active=true RETURNING *""",
-                    (merchant_id, sku_code, line.item_name, line.unit or "pieces", line.unit_price or Decimal("0")),
-                ).fetchone()
-                key = str(new_row["id"])
-                products[key] = {**new_row, "item_name": new_row["product_name"]}
-            else:
-                raise
-
-        if line.unit and rules._unit_key(line.unit) != rules._unit_key(
-            products[key]["unit"]
-        ):
-            raise rules._Hold("Item unit differs from catalog")
-        resolved[line.item_name] = products[key]
+    resolved = {index: resolve_item(conn, merchant_id, item, plan.kind, create=not preview)
+        for index, item in enumerate(snapshot.items)}
     party = None
     if plan.party_name:
         rows = conn.execute(
@@ -328,8 +314,8 @@ def _catalog(conn, merchant_id, plan, *, preview=False):
 
 def _inventory_deltas(plan, products):
     deltas = {}
-    for line in plan.lines:
-        pid = str(products[line.item_name]["id"])
+    for index, line in enumerate(plan.lines):
+        pid = str(products[index]["variant_id"])
         delta = -line.quantity if plan.kind == "sale" else line.quantity
         deltas[pid] = deltas.get(pid, Decimal(0)) + delta
     return deltas
@@ -337,18 +323,16 @@ def _inventory_deltas(plan, products):
 
 def _sale_stock_holds(conn, merchant, deltas):
     levels = {
-        str(row["product_id"]): row["quantity_on_hand"]
+        str(row["variant_id"]): row["quantity_on_hand"]
         for row in conn.execute(
-            """SELECT product_id, sum(quantity_delta) AS quantity_on_hand
-            FROM inventory_movements WHERE merchant_id=%s AND product_id=ANY(%s::uuid[])
-            GROUP BY product_id HAVING bool_or(quantity_delta>0)""",
+            """SELECT variant_id, sum(quantity_delta) AS quantity_on_hand
+            FROM inventory_movements WHERE merchant_id=%s AND variant_id=ANY(%s::uuid[])
+            GROUP BY variant_id""",
             (merchant["id"], list(deltas)),
         ).fetchall()
     }
-    if any(pid not in levels for pid in deltas):
-        return ["Stock not recorded for this item"]
     if merchant["stock_policy"] != "WARN_ALLOW" and any(
-        levels[pid] + delta < 0 for pid, delta in deltas.items()
+        levels.get(pid, Decimal(0)) + delta < 0 for pid, delta in deltas.items()
     ):
         return ["Insufficient stock"]
     return []
@@ -432,7 +416,7 @@ def _confirm_and_commit(
             raise rules.HeldForReviewError(snap.validation_warnings)
         try:
             plan = rules._plan_from_snapshot(snap, now.astimezone(rules.IST).date())
-            products, party = _catalog(conn, merchant_id, plan)
+            products, party = _catalog(conn, merchant_id, plan, snapshot=snap)
         except (rules._Hold, rules._Reject) as exc:
             raise rules.HeldForReviewError(exc.reasons) from exc
         deltas = _inventory_deltas(plan, products)
@@ -446,17 +430,12 @@ def _confirm_and_commit(
                 "SELECT udhaar_balance FROM party_balances WHERE merchant_id=%s AND party_id=%s",
                 (merchant_id, party["id"]),
             ).fetchone()["udhaar_balance"]
-            if (
-                plan.kind == "sale"
-                and plan.credit
-                and party["credit_limit"] is not None
-                and balance + plan.credit > party["credit_limit"]
-            ):
-                raise rules.HeldForReviewError(["Credit limit exceeded"])
             if plan.kind == "payment_received" and plan.received > balance:
                 raise rules.HeldForReviewError(
                     ["Repayment exceeds outstanding receivable"]
                 )
+        from app.services.owner_approval import enforce
+        enforce(conn, merchant_id, candidate, plan, snap, products, party, balance)
         channel = "DASHBOARD" if str(confirmed_by) == str(merchant["id"]) else "WHATSAPP"
         source = _source(conn, merchant, request_id, channel, "interactive_button")
         decision = conn.execute(
@@ -507,15 +486,16 @@ def _confirm_and_commit(
             ),
         ).fetchone()
         tid = row["id"]
-        for line in plan.lines:
-            p = products[line.item_name]
+        for index, line in enumerate(plan.lines):
+            p = products[index]
             conn.execute(
-                """INSERT INTO transaction_items(merchant_id,transaction_id,product_id,item_description,quantity,unit,unit_price)
-                VALUES(%s,%s,%s,%s,%s,%s,%s)""",
+                """INSERT INTO transaction_items(merchant_id,transaction_id,product_id,variant_id,item_description,quantity,unit,unit_price)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (
                     merchant_id,
                     tid,
                     p["id"],
+                    p["variant_id"],
                     line.item_name,
                     line.quantity,
                     line.unit or p["unit"],
@@ -524,11 +504,12 @@ def _confirm_and_commit(
             )
         for pid, delta in deltas.items():
             conn.execute(
-                """INSERT INTO inventory_movements(merchant_id,transaction_id,product_id,movement_type,quantity_delta)
-                VALUES(%s,%s,%s,%s,%s)""",
+                """INSERT INTO inventory_movements(merchant_id,transaction_id,product_id,variant_id,movement_type,quantity_delta)
+                VALUES(%s,%s,%s,%s,%s,%s)""",
                 (
                     merchant_id,
                     tid,
+                    next(p["id"] for p in products.values() if str(p["variant_id"]) == pid),
                     pid,
                     "SALE_DEDUCT" if plan.kind == "sale" else "PRODUCTION_ADD",
                     delta,
@@ -637,6 +618,10 @@ def _confirm_and_commit(
                 ),
             )
         # Force DB deferred checks before building a successful API result.
+        from app.services.firestore_projection import enqueue
+        enqueue(conn, merchant_id, f"merchants/{merchant_id}/live_previews/{candidate_id}",
+            {"candidate_id": str(candidate_id), "revision": candidate["snapshot_sha256"],
+             "status": "COMMITTED", "transaction_id": str(tid), "intent": plan.intent.value})
         conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
         result = _commit_result(conn, row)
         actual_levels = conn.execute(
@@ -648,7 +633,7 @@ def _confirm_and_commit(
             "inventory_balance": {
                 str(r["product_id"]): str(r["quantity_on_hand"])
                 for r in actual_levels
-                if str(r["product_id"]) in deltas
+                if any(str(p["id"]) == str(r["product_id"]) for p in products.values())
             },
         }
         conn.execute(
@@ -756,6 +741,7 @@ def _transaction_read(conn, merchant_id, row):
         "txn_id": str(tid),
         "merchant_id": str(merchant_id),
         "intent": row["intent"],
+        "reversal_of_id": str(row['reversal_of_id']) if row['reversal_of_id'] else None,
         "status": "COMMITTED",
         "candidate_id": str(row["candidate_id"]),
         "source_message_id": source["external_message_id"],
@@ -772,6 +758,7 @@ def _transaction_read(conn, merchant_id, row):
         "line_items": [
             {
                 "sku_id": str(i["product_id"]),
+                "variant_id": str(i['variant_id']) if i['variant_id'] else None,
                 "item_name": i["item_description"],
                 "quantity": i["quantity"],
                 "unit": i["unit"],
@@ -781,7 +768,7 @@ def _transaction_read(conn, merchant_id, row):
             for i in items
         ],
         "payments": [
-            {"method": p["method"], "amount": p["amount"], "status": "SETTLED"}
+            {"method": p["method"], "amount": p["amount"], "direction":p['direction'], "status": "SETTLED"}
             for p in payments
         ],
     }
@@ -873,13 +860,16 @@ def get_daily_summary(merchant_id, business_date=None, *, db=None):
     with (db or get_db()).transaction(merchant_id) as conn:
         _merchant(conn, merchant_id)
         txs = conn.execute(
-            "SELECT * FROM transactions WHERE merchant_id=%s AND business_date=%s",
+            """SELECT t.*,coalesce(o.intent,t.intent) AS effective_intent,
+            CASE WHEN t.intent='REVERSAL' THEN -1 ELSE 1 END AS sign
+            FROM transactions t LEFT JOIN transactions o ON o.merchant_id=t.merchant_id AND o.id=t.reversal_of_id
+            WHERE t.merchant_id=%s AND t.business_date=%s""",
             (merchant_id, day),
         ).fetchall()
         receipts = conn.execute(
-            """SELECT p.method,sum(p.amount) AS total FROM payments p JOIN transactions t
+            """SELECT p.method,sum(CASE p.direction WHEN 'RECEIVED' THEN p.amount ELSE -p.amount END) AS total FROM payments p JOIN transactions t
             ON t.merchant_id=p.merchant_id AND t.id=p.transaction_id WHERE t.merchant_id=%s AND t.business_date=%s
-            AND p.direction='RECEIVED' GROUP BY p.method""",
+            GROUP BY p.method""",
             (merchant_id, day),
         ).fetchall()
         amounts = {r["method"]: r["total"] for r in receipts}
@@ -889,22 +879,24 @@ def get_daily_summary(merchant_id, business_date=None, *, db=None):
         ).fetchone()["n"]
         produced = conn.execute(
             """SELECT coalesce(sum(m.quantity_delta),0) AS n FROM inventory_movements m JOIN transactions t
-            ON t.merchant_id=m.merchant_id AND t.id=m.transaction_id WHERE t.merchant_id=%s AND t.business_date=%s AND t.intent='PRODUCTION_LOG'""",
+            ON t.merchant_id=m.merchant_id AND t.id=m.transaction_id WHERE t.merchant_id=%s AND t.business_date=%s
+            AND (t.intent='PRODUCTION_LOG' OR (t.intent='REVERSAL' AND EXISTS(SELECT 1 FROM transactions o
+                WHERE o.merchant_id=t.merchant_id AND o.id=t.reversal_of_id AND o.intent='PRODUCTION_LOG')))""",
             (merchant_id, day),
         ).fetchone()["n"]
-        sales = [t for t in txs if t["intent"] == "SALE_INVOICE"]
+        sales = [t for t in txs if t['effective_intent'] == 'SALE_INVOICE']
         return rules.DailySummary(
             merchant_id=merchant_id,
             business_date=day,
             transaction_count=sum(t["intent"] != "OPENING_BALANCE" for t in txs),
-            sales_count=len(sales),
-            sales_total=sum((t["total_amount"] for t in sales), Decimal(0)),
+            sales_count=sum(t['sign'] for t in sales),
+            sales_total=sum((t['sign']*t["total_amount"] for t in sales), Decimal(0)),
             cash_received=amounts.get("CASH", 0),
             upi_received=amounts.get("UPI", 0),
             bank_received=amounts.get("BANK_TRANSFER", 0),
-            credit_extended=sum((t["credit_amount"] for t in sales), Decimal(0)),
+            credit_extended=sum((t['sign']*t["credit_amount"] for t in sales), Decimal(0)),
             collections_total=sum(
-                (t["amount_paid"] for t in txs if t["intent"] == "UDHAAR_COLLECTION"),
+                (t['sign']*t["amount_paid"] for t in txs if t['effective_intent'] == 'UDHAAR_COLLECTION'),
                 Decimal(0),
             ),
             units_produced=produced,

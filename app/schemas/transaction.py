@@ -19,6 +19,9 @@ class PaymentStatus(str, Enum):
     UNKNOWN = "unknown"
 
 class LineItem(BaseModel):
+    variant_id: Optional[str] = Field(default=None, pattern=r'^[0-9a-fA-F-]{36}$')
+    variant_label: Optional[str] = Field(default=None, max_length=150)
+    billed_unit_price: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
     item_name: str = Field(description="Name or description of the product/item")
     quantity: Optional[float] = Field(default=None, description="Number of items or amount")
     unit: Optional[str] = Field(default=None, description="Pieces, kg, bags, boxes, metres, packet, etc.")

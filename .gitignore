@@ -58,3 +58,4 @@ dashboard/.env.local
 .coverage
 htmlcov/
 TASK_LOG.md
+output/

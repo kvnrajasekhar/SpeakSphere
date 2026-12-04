@@ -56,6 +56,7 @@ class PostgresLedgerAdapter:
             self.get_candidate(merchant_id, r["candidate_id"])
             for r in ledger.list_candidates(merchant_id, db=self.db)
             if r["posting_status"] in ("PENDING_CONFIRMATION", "NEEDS_REVIEW")
+            and r['extracted_snapshot'].get('transaction_type') != 'reversal'
             and r["expires_at"] > now
         ]
 
