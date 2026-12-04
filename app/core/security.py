@@ -23,6 +23,51 @@ from app.core.observability import unavailable
 
 router = APIRouter(prefix="/auth", tags=["Session"])
 logger = logging.getLogger(__name__)
+REVOKED_SESSIONS: set[str] = set()
+
+
+def _is_session_revoked(session_id: str | None, merchant_id: str | None) -> bool:
+    if not session_id:
+        return False
+    if session_id in REVOKED_SESSIONS:
+        return True
+    if settings.DATABASE_BACKEND == "postgres" and settings.DATABASE_URL and merchant_id:
+        try:
+            with psycopg.connect(settings.DATABASE_URL, connect_timeout=3, row_factory=dict_row) as conn:
+                conn.execute("SELECT set_config('app.merchant_id', %s, true)", (str(merchant_id),))
+                row = conn.execute(
+                    "SELECT 1 FROM session_revocations WHERE session_id = %s AND expires_at > now()",
+                    (session_id,),
+                ).fetchone()
+                if row:
+                    REVOKED_SESSIONS.add(session_id)
+                    return True
+        except psycopg.errors.UndefinedTable:
+            return False
+        except Exception:
+            return False
+    return False
+
+
+def _revoke_session(session_id: str | None, merchant_id: str | None) -> None:
+    if not session_id:
+        return
+    REVOKED_SESSIONS.add(session_id)
+    if settings.DATABASE_BACKEND == "postgres" and settings.DATABASE_URL and merchant_id:
+        try:
+            UUID(str(merchant_id))
+            with psycopg.connect(settings.DATABASE_URL, connect_timeout=3) as conn:
+                conn.execute("SELECT set_config('app.merchant_id', %s, true)", (str(merchant_id),))
+                conn.execute(
+                    """
+                    INSERT INTO session_revocations(session_id, merchant_id, expires_at)
+                    VALUES (%s, %s, now() + make_interval(secs => %s))
+                    ON CONFLICT (session_id) DO NOTHING
+                    """,
+                    (session_id, str(merchant_id), settings.DASHBOARD_SESSION_MAX_AGE),
+                )
+        except Exception as exc:
+            logger.warning("Failed to persist session revocation (%s)", type(exc).__name__)
 
 
 def normalize_phone(phone: str) -> str:
@@ -67,6 +112,8 @@ def _session_identity(connection):
             raise HTTPException(401, "Invalid session merchant ID")
     if any(value != merchant for value in connection.query_params.getlist("merchant_id")):
         raise HTTPException(403, "Merchant access denied")
+    if _is_session_revoked(connection.session.get("session_id"), merchant):
+        raise HTTPException(401, "Session has been revoked")
     return SessionIdentity(merchant)
 
 
@@ -288,6 +335,7 @@ def google_login(payload: GoogleLoginRequest, request: Request):
     selected_language = draft.get("preferred_language", payload.preferred_language)
     request.session.clear()
     request.session.update(
+        session_id=str(uuid4()),
         google_sub=subject, auth_provider="google", merchant_id=str(row["id"]) if row else "",
         user_email=email, user_name=(row.get("owner_name") if row else None) or claims.get("name") or email.split("@")[0],
         business_name=row["business_name"] if row else "", picture=claims.get("picture") or "",
@@ -354,6 +402,7 @@ def login(payload: LoginRequest, request: Request):
     language = request.session.get("onboarding_draft", {}).get("preferred_language", payload.preferred_language)
     request.session.clear()
     request.session.update(
+        session_id=str(uuid4()),
         merchant_id=settings.DASHBOARD_DEMO_MERCHANT_ID or "00000000-0000-0000-0000-000000000001",
         auth_provider="development", user_email="demo@speaksphere.com", user_name=payload.username,
         business_name="Sri Balaji Textiles", needs_onboarding=False, csrf_token=secrets.token_urlsafe(32),
@@ -402,6 +451,7 @@ def logout(request: Request):
     if not request.session.get("csrf_token"):
         raise HTTPException(401, "Authentication required")
     _csrf(request)
+    _revoke_session(request.session.get("session_id"), request.session.get("merchant_id"))
     request.session.clear()
     return {"status": "logged_out"}
 
@@ -429,11 +479,36 @@ def install_security(app):
         allow_credentials=True, allow_methods=["GET", "POST"],
         allow_headers=["Content-Type", "X-CSRF-Token", "Authorization"])
 
+    _ERROR_CODES = {
+        400: "BAD_REQUEST",
+        401: "UNAUTHORIZED",
+        403: "FORBIDDEN",
+        404: "NOT_FOUND",
+        409: "CONFLICT",
+        422: "VALIDATION_ERROR",
+        503: "SERVICE_UNAVAILABLE",
+    }
+
+    @app.exception_handler(HTTPException)
+    async def http_error(request, exc):
+        code = _ERROR_CODES.get(exc.status_code, "HTTP_ERROR")
+        message = str(exc.detail) if exc.detail else "Request failed"
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": message, "error": {"code": code, "message": message}},
+        )
+
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request, exc):
-        return JSONResponse(status_code=422, content={"detail": "Invalid request"})
+        return JSONResponse(
+            status_code=422,
+            content={"detail": "Invalid request", "error": {"code": "VALIDATION_ERROR", "message": "Invalid request"}},
+        )
 
     @app.exception_handler(Exception)
     async def internal_error(request, exc):
         logging.error("Internal service error: %s", exc, exc_info=True)
-        return JSONResponse(status_code=500, content={"detail": "Internal service error"})
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Internal service error", "error": {"code": "INTERNAL_ERROR", "message": "Internal service error"}},
+        )

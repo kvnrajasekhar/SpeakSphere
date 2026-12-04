@@ -67,6 +67,22 @@ def create_app() -> FastAPI:
             "default_model": settings.DEFAULT_MODEL,
         }
 
+    # Readiness check (verifies PostgreSQL connectivity when configured)
+    @app.get("/ready", tags=["Health"])
+    async def readiness_check():
+        if runtime_settings.DATABASE_BACKEND == "postgres":
+            if not runtime_settings.DATABASE_URL:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=503, detail="Database URL not configured")
+            try:
+                import psycopg
+                with psycopg.connect(runtime_settings.DATABASE_URL, connect_timeout=3) as conn:
+                    conn.execute("SELECT 1").fetchone()
+            except Exception:
+                from fastapi import HTTPException
+                raise HTTPException(status_code=503, detail="Database not ready") from None
+        return {"status": "ready", "database": runtime_settings.DATABASE_BACKEND}
+
     # Mount API routes
     app.include_router(api_router, prefix=settings.API_V1_STR)
     from app.api.v1.live_endpoints import live_voice

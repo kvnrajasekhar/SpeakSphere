@@ -438,6 +438,19 @@ CREATE TABLE idempotency_keys (
     PRIMARY KEY (merchant_id,operation,request_id)
 );
 
+CREATE TABLE session_revocations (
+    session_id text PRIMARY KEY CHECK (btrim(session_id) <> ''),
+    merchant_id uuid NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,
+    revoked_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version text PRIMARY KEY,
+    sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+    applied_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- Aggregate views avoid duplicated mutable stock/credit caches. For stock policy
 -- and credit-limit checks the posting adapter must lock the corresponding product
 -- and party rows FOR UPDATE, in sorted ID order, before checking these balances.
@@ -756,7 +769,7 @@ BEGIN
         (is_approved AND google_sub = nullif(current_setting('app.google_sub_lookup',true),''));
     FOREACH tab IN ARRAY ARRAY['parties','products','product_variants','workflow_messages','transaction_candidates','candidate_reviews',
         'conversations','confirmations','transactions','transaction_items','payments','party_balance_movements',
-        'inventory_movements','journal_entries','journal_lines','invoices','invoice_artifacts','committed_events','idempotency_keys'] LOOP
+        'inventory_movements','journal_entries','journal_lines','invoices','invoice_artifacts','committed_events','idempotency_keys','session_revocations'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',tab);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY',tab);
         EXECUTE format('CREATE POLICY merchant_scope ON %I USING (merchant_id = nullif(current_setting(''app.merchant_id'',true),'''')::uuid AND EXISTS (SELECT 1 FROM merchants m WHERE m.id=merchant_id AND m.is_approved)) WITH CHECK (merchant_id = nullif(current_setting(''app.merchant_id'',true),'''')::uuid AND EXISTS (SELECT 1 FROM merchants m WHERE m.id=merchant_id AND m.is_approved))',tab);
