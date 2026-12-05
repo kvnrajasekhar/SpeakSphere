@@ -189,7 +189,7 @@ export default function App() {
       });
       setActionMessage({
         type: 'success',
-        text: `${t.review.statusSaved} (${result.transaction_id})`,
+        text: t.review.statusSaved,
       });
     }
     fetchDashboardData();
@@ -321,7 +321,7 @@ export default function App() {
       });
       setActionMessage({
         type: 'success',
-        text: `${t.review.statusSaved}${txnId ? ` (${txnId})` : ''}`,
+        text: t.review.statusSaved,
       });
       await fetchDashboardData();
     } catch (e) {
@@ -348,6 +348,9 @@ export default function App() {
       await fetchDashboardData();
     } catch (e) {
       setActionMessage({ type: 'error', text: e.message });
+      if (e.status === 409) {
+        await fetchDashboardData();
+      }
     }
   };
 
@@ -361,6 +364,9 @@ export default function App() {
       await fetchDashboardData();
     } catch (e) {
       setActionMessage({ type: 'error', text: e.message });
+      if (e.status === 409) {
+        await fetchDashboardData();
+      }
     }
   };
 
@@ -374,6 +380,9 @@ export default function App() {
       await fetchDashboardData();
     } catch (e) {
       setActionMessage({ type: 'error', text: e.message });
+      if (e.status === 409) {
+        await fetchDashboardData();
+      }
     }
   };
 
@@ -514,7 +523,7 @@ export default function App() {
                 const res = await confirmReversal(cid, rev, reqId);
                 setActionMessage({
                   type: 'success',
-                  text: `${t.activity.statusReversed} (${res.transaction_id})`,
+                  text: t.activity.statusReversed,
                 });
                 await fetchDashboardData();
               }}

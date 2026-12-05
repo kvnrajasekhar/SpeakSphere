@@ -115,11 +115,10 @@ export default function ExtractorTab({
                               {txnData.party_name || txnData.buyer_name || t.review.walkIn}
                             </span>
                             <Badge variant={cand.posting_status === 'NEEDS_REVIEW' ? 'amber' : 'teal'}>
-                              {cand.posting_status}
+                              {cand.posting_status === 'NEEDS_REVIEW'
+                                ? t.review.statusNeedsReview
+                                : t.review.statusDraft}
                             </Badge>
-                          </div>
-                          <div className="text-xs font-mono text-inkSecondary mt-0.5">
-                            {cand.candidate_id}
                           </div>
                         </div>
 

@@ -117,7 +117,7 @@ export default function SaleReviewCard({
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({
           title: result.filename,
-          text: `${t.review.statusSaved} (${savedReceipt.transactionId})`,
+          text: t.review.statusSaved,
           files: [file],
         });
         setPdfState('ready');
@@ -146,9 +146,6 @@ export default function SaleReviewCard({
             <h2 className="text-lg font-semibold text-ink">
               {savedReceipt.partyName || t.review.walkIn}
             </h2>
-            <p className="text-sm text-inkSecondary">
-              {t.review.txnReference}: <span className="font-mono">{savedReceipt.transactionId}</span>
-            </p>
           </div>
           {savedReceipt.totalAmount != null && (
             <div className="text-right">

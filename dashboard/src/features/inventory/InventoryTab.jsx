@@ -86,7 +86,6 @@ export default function InventoryTab({
                     {it.variant_label && (
                       <p className="text-sm text-inkSecondary">{it.variant_label}</p>
                     )}
-                    <p className="text-xs text-inkSecondary font-mono mt-0.5">{it.sku_id}</p>
                   </div>
                   <Badge variant={isNegative || it.below_reorder_level ? 'rose' : 'emerald'}>
                     {isNegative || it.below_reorder_level ? t.inventory.lowStock : t.inventory.inStock}

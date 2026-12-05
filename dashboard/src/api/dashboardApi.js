@@ -74,6 +74,7 @@ export async function cancelCandidate(merchantId, candidateId) {
       merchant_id: merchantId,
       candidate_id: candidateId,
       confirmed_by: merchantId,
+      source_event_id: `dashboard:cancel:${candidateId}`,
     });
     return data;
   } catch (err) {

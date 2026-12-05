@@ -70,7 +70,7 @@ export default function TransactionsTab({
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({
           title: filename,
-          text: `${t.activity.statusCommitted}: ${txnId}`,
+          text: t.activity.statusCommitted,
           files: [file],
         });
       } else {
@@ -199,6 +199,17 @@ export default function TransactionsTab({
               const creditInr = (txn.credit_minor || 0) / 100;
               const isLatestSale = idx === 0 && txn.intent !== 'REVERSAL' && txn.status !== 'REVERSED';
               const isUndoingThis = stagedUndo?.txnId === txn.txn_id;
+              const intentLabel = t.activity.intents?.[txn.intent] || txn.intent;
+              const statusBadge =
+                txn.intent === 'REVERSAL'
+                  ? { variant: 'amber', label: t.activity.statusReversed }
+                  : txn.intent === 'PRODUCTION_LOG'
+                  ? { variant: 'teal', label: t.activity.statusStockAdded }
+                  : txn.intent === 'UDHAAR_COLLECTION'
+                  ? { variant: 'emerald', label: t.activity.statusPaymentCollected }
+                  : txn.intent === 'OPENING_BALANCE'
+                  ? { variant: 'neutral', label: t.activity.statusOpeningStock }
+                  : { variant: 'emerald', label: t.activity.statusCommitted };
 
               return (
                 <article
@@ -208,18 +219,18 @@ export default function TransactionsTab({
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Badge variant={txn.intent === 'REVERSAL' ? 'amber' : 'emerald'}>
-                          {txn.intent === 'REVERSAL' ? t.activity.statusReversed : t.activity.statusCommitted}
+                        <Badge variant={statusBadge.variant}>
+                          {statusBadge.label}
                         </Badge>
-                        <span className="text-sm font-semibold text-ink">{txn.intent}</span>
+                        <span className="text-sm font-semibold text-ink">{intentLabel}</span>
                       </div>
-                      <div className="text-sm text-inkSecondary break-all">
-                        {t.activity.partyLabel}: <span className="text-ink font-medium">{txn.party_name || txn.party_id || '—'}</span>
+                      <div className="text-sm text-inkSecondary break-words">
+                        {t.activity.partyLabel}:{' '}
+                        <span className="text-ink font-medium">
+                          {txn.party_name || t.review.walkIn}
+                        </span>
                         {' · '}
                         <span>{txn.business_date || '—'}</span>
-                      </div>
-                      <div className="text-xs font-mono text-inkSecondary break-all">
-                        {txn.txn_id}
                       </div>
                     </div>
 
@@ -267,7 +278,11 @@ export default function TransactionsTab({
                       >
                         <RotateCcw className="w-4 h-4" aria-hidden="true" />
                         <span>
-                          {busyTxnId === txn.txn_id ? t.activity.undoStaging : t.activity.undoBtn}
+                          {busyTxnId === txn.txn_id
+                            ? t.activity.undoStaging
+                            : txn.intent === 'SALE_INVOICE'
+                            ? t.activity.undoBtn
+                            : t.activity.undoEntryBtn}
                         </span>
                       </button>
                     )}

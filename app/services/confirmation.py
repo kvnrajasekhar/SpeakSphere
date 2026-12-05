@@ -166,7 +166,7 @@ class ConfirmationService:
         # opposite actions, re-check tenant, expiry/revision and all validation gates.
         if row.status != "AWAITING_CONFIRMATION" and not (
                 (row.status == "COMMITTED" and action == "confirm")
-                or (row.status == "CANCELLED" and action == "cancel")):
+                or (row.status in ("CANCELLED", "NEEDS_REVIEW") and action == "cancel")):
             raise ConfirmationError(f"Candidate is {row.status}.")
         if row.status == "AWAITING_CONFIRMATION":
             self._pending(row)
