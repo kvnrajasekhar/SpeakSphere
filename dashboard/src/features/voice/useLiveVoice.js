@@ -30,6 +30,13 @@ const INITIAL_METRICS = {
 // so we never flood the backend's 64-entry BoundedLiveQueue.
 const TARGET_PCM_CHUNK_BYTES = 3200;
 
+function combineTranscript(previous, incoming) {
+  if (!previous || incoming === previous || previous.endsWith(incoming)) return previous || incoming;
+  if (incoming.startsWith(previous)) return incoming;
+  if (previous.startsWith(incoming)) return previous;
+  return `${previous}${/\s$/.test(previous) || /^\s|^[.,!?;:]/.test(incoming) ? '' : ' '}${incoming}`;
+}
+
 function buildLiveWebSocketUrl() {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${protocol}//${window.location.host}/api/v1/voice/live`;
@@ -83,6 +90,7 @@ export default function useLiveVoice({
   const activeSourcesRef = useRef(new Set());
   const pendingPlaybackFramesRef = useRef([]);
   const pendingAudioMetaRef = useRef(null);
+  const pendingAgentTranscriptRef = useRef(null);
   const activeGenerationRef = useRef(0);
   const minValidGenerationRef = useRef(0);
   const inputBytesRef = useRef(0);
@@ -106,10 +114,11 @@ export default function useLiveVoice({
     speakerMutedRef.current = speakerMuted;
   }, [speakerMuted]);
 
-  const stopPlayback = useCallback(() => {
+  const stopPlayback = useCallback((interrupted = false) => {
     pendingAudioMetaRef.current = null;
     pendingPlaybackFramesRef.current = [];
-    minValidGenerationRef.current = activeGenerationRef.current + 1;
+    if (interrupted) minValidGenerationRef.current = activeGenerationRef.current + 1;
+    pendingAgentTranscriptRef.current = null;
     activeSourcesRef.current.forEach((source) => {
       try {
         source.stop();
@@ -308,13 +317,12 @@ export default function useLiveVoice({
     if (!text) return;
     setTranscripts((prev) => {
       const last = prev[prev.length - 1];
-      const canMerge = last && last.role === role &&
-        (!last.finished || text === last.text || text.startsWith(last.text) || last.text.startsWith(text));
+      const canMerge = last && last.role === role && !last.finished;
 
       if (canMerge) {
+        const nextText = combineTranscript(last.text, text);
+        if (nextText === last.text && last.finished === Boolean(finished)) return prev;
         const updated = [...prev];
-        let nextText;
-        nextText = text.length >= last.text.length ? text : last.text;
         updated[updated.length - 1] = {
           ...last,
           text: nextText,
@@ -413,6 +421,9 @@ export default function useLiveVoice({
           if (meta.generation < minValidGenerationRef.current) return;
           const rate = parsePcmSampleRate(meta.mimeType, negotiatedFormat.outputRate);
           schedulePcmPlayback(event.data, rate, meta.generation);
+          if (pendingAgentTranscriptRef.current) {
+            mergeTranscript('agent', pendingAgentTranscriptRef.current, false);
+          }
           return;
         }
 
@@ -462,18 +473,34 @@ export default function useLiveVoice({
             break;
           }
           case 'audio.interrupted': {
-            stopPlayback();
+            stopPlayback(true);
             setConnectionState(wantMicRef.current ? 'listening' : 'idle');
             break;
           }
           case 'transcript': {
-            mergeTranscript(msg.role === 'user' ? 'user' : 'agent', msg.text, msg.finished);
+            if (msg.role === 'agent') {
+              pendingAgentTranscriptRef.current = combineTranscript(pendingAgentTranscriptRef.current, msg.text);
+            } else {
+              mergeTranscript('user', msg.text, msg.finished);
+            }
             if (msg.role === 'user' && msg.finished) {
               setConnectionState((curr) => (curr === 'listening' ? 'processing' : curr));
             }
             break;
           }
           case 'turn.complete': {
+            if (pendingAgentTranscriptRef.current) {
+              const transcript = pendingAgentTranscriptRef.current;
+              pendingAgentTranscriptRef.current = null;
+              mergeTranscript('agent', transcript, false);
+            }
+            setTranscripts((prev) => {
+              const last = prev[prev.length - 1];
+              if (!last || last.role !== 'agent' || last.finished) return prev;
+              const updated = [...prev];
+              updated[updated.length - 1] = { ...last, finished: true };
+              return updated;
+            });
             setConnectionState(wantMicRef.current ? 'listening' : 'idle');
             break;
           }
