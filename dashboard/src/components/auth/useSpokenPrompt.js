@@ -123,7 +123,8 @@ export default function useSpokenPrompt(text, locale, muted) {
     speak();
     const synth = window.speechSynthesis;
     const voicesChanged = () => {
-      if (unavailable) speak();
+      // Browser voices may load after mount; retry the same prompt once they are available.
+      speak();
     };
     synth?.addEventListener('voiceschanged', voicesChanged);
     return () => {
@@ -132,7 +133,7 @@ export default function useSpokenPrompt(text, locale, muted) {
       synth?.removeEventListener('voiceschanged', voicesChanged);
       synth?.cancel();
     };
-  }, [speak, stopHostedAudio, unavailable]);
+  }, [speak, stopHostedAudio]);
 
   return { speak, unavailable };
 }
