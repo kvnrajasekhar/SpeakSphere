@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowLeft,
+  AudioLines,
   CheckCircle2,
   ChevronDown,
   Mic,
@@ -16,7 +18,7 @@ import BrandMark from '../../components/common/BrandMark';
 import AgentAvatar from './AgentAvatar';
 import SaleReviewCard from './SaleReviewCard';
 import StockReflectionCard from './StockReflectionCard';
-import { formatAudioSeconds, formatBytes } from '../../i18n/translations';
+import { formatAudioSeconds, formatBytes, formatInr } from '../../i18n/translations';
 
 export default function VoiceWorkspace({
   live,
@@ -34,14 +36,16 @@ export default function VoiceWorkspace({
   onClarifyCandidate,
   onReviewCandidate,
   onFallbackTextSubmit,
+  mobilePreviewOpen = false,
+  onToggleMobilePreview,
   language = 'en',
   t,
 }) {
   const [textInput, setTextInput] = useState('');
   const [sendingText, setSendingText] = useState(false);
   const [textNotice, setTextNotice] = useState('');
-  const [mobilePanel, setMobilePanel] = useState('conversation'); // agent | conversation | review
   const chatBottomRef = useRef(null);
+  const mobileBottomRef = useRef(null);
 
   const pending = candidates.filter(
     (c) => c.posting_status !== 'POSTED' && c.posting_status !== 'CANCELLED'
@@ -51,7 +55,8 @@ export default function VoiceWorkspace({
 
   useEffect(() => {
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }, [live.transcripts.length, live.toolTraces.length]);
+    mobileBottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [live.transcripts.length, live.toolTraces.length, pending.length]);
 
   const handleSendText = async (e) => {
     e.preventDefault();
@@ -66,8 +71,6 @@ export default function VoiceWorkspace({
         setTextNotice(t.voice.sendTextFallbackNotice);
       }
       setTextInput('');
-    } catch (err) {
-      setTextNotice(err.message || t.voice.errors.disconnected);
     } finally {
       setSendingText(false);
     }
@@ -83,73 +86,288 @@ export default function VoiceWorkspace({
   const isConnectedOrActive = ['listening', 'processing', 'speaking', 'idle'].includes(
     live.connectionState
   );
+  const isLiveDocked =
+    live.micActive || ['listening', 'processing', 'speaking', 'connecting', 'reconnecting'].includes(live.connectionState);
 
   const statusPillText = `${t.status[live.connectionState] || t.status.idle} · ${latencyText}`;
+  const activeSnap = activeCandidate?.extracted_snapshot || activeCandidate?.candidate || {};
 
   return (
-    <div className="space-y-3 lg:h-full lg:min-h-0 flex flex-col">
-      {/* Mobile-only notice banner when a sale draft is waiting */}
-      {pending.length > 0 && mobilePanel !== 'review' && (
-        <div className="lg:hidden bg-tealBrand-tint border border-[#B9D8D4] rounded-xl p-3.5 flex items-center justify-between gap-3 ss-msg-enter">
-          <span className="text-sm font-semibold text-ink">{t.voice.reviewReadyBanner}</span>
-          <button
-            type="button"
-            onClick={() => setMobilePanel('review')}
-            className="min-h-[44px] px-4 py-2 rounded-lg bg-tealBrand text-white text-sm font-semibold shrink-0 ss-btn-motion"
-          >
-            {t.voice.openReview}
-          </button>
-        </div>
-      )}
+    <div className="h-full min-h-0 flex flex-col">
+      {/* =====================================================================
+          MOBILE VIEW (< lg): Unified Stream + Docked Presence + Bottom Pill
+          Matches speaksphere_mobile_voice_workspace.html without overlays
+         ===================================================================== */}
+      <div className="lg:hidden flex-1 min-h-0 flex flex-col">
+        {mobilePreviewOpen ? (
+          /* Inline Draft & Stock View (Zero Overlay) */
+          <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pb-4 ss-page-transition">
+            <div className="flex items-center justify-between gap-2 bg-surface border border-stoneBorder rounded-xl px-3.5 py-2.5">
+              <button
+                type="button"
+                onClick={() => onToggleMobilePreview?.(false)}
+                className="min-h-[44px] px-2.5 rounded-lg text-sm font-semibold text-tealBrand hover:bg-surfaceHover inline-flex items-center gap-1.5"
+              >
+                <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                <span>{t.voice.backToChat}</span>
+              </button>
+              <span className="text-sm font-semibold text-ink">{t.voice.draftAndStock}</span>
+            </div>
 
-      {/* Mobile 3-Tab Switcher (< lg) */}
-      <div className="lg:hidden grid grid-cols-3 gap-1.5 bg-surface border border-stoneBorder rounded-xl p-1.5">
-        <button
-          type="button"
-          onClick={() => setMobilePanel('agent')}
-          className={`min-h-[44px] rounded-lg text-sm font-semibold ss-btn-motion ${
-            mobilePanel === 'agent' ? 'bg-tealBrand text-white' : 'text-inkSecondary hover:text-ink'
-          }`}
-        >
-          {t.voice.mobileSwitchAgent}
-        </button>
-        <button
-          type="button"
-          onClick={() => setMobilePanel('conversation')}
-          className={`min-h-[44px] rounded-lg text-sm font-semibold ss-btn-motion ${
-            mobilePanel === 'conversation' ? 'bg-tealBrand text-white' : 'text-inkSecondary hover:text-ink'
-          }`}
-        >
-          {t.voice.mobileSwitchConversation}
-        </button>
-        <button
-          type="button"
-          onClick={() => setMobilePanel('review')}
-          className={`min-h-[44px] rounded-lg text-sm font-semibold inline-flex items-center justify-center gap-1.5 ss-btn-motion ${
-            mobilePanel === 'review' ? 'bg-tealBrand text-white' : 'text-inkSecondary hover:text-ink'
-          }`}
-        >
-          <span>{t.voice.mobileSwitchReview}</span>
-          {pending.length > 0 && (
-            <span
-              className={`px-1.5 py-0.5 rounded-full text-xs tabular-nums ${
-                mobilePanel === 'review' ? 'bg-white text-tealBrand' : 'bg-[#FEF3C7] text-[#92400E]'
-              }`}
+            <div className="bg-surface border border-stoneBorder rounded-2xl p-3.5 space-y-3">
+              <SaleReviewCard
+                candidates={candidates}
+                selectedCandidateId={selectedCandidateId}
+                onSelectCandidate={onSelectCandidate}
+                validationByCandidate={validationByCandidate}
+                savedReceipt={savedReceipt}
+                onClearSavedReceipt={onClearSavedReceipt}
+                getRequestId={getRequestId}
+                onApproveException={onApproveException}
+                onConfirmSale={onConfirmSale}
+                onCancelDraft={onCancelDraft}
+                onClarifyCandidate={onClarifyCandidate}
+                onReviewCandidate={onReviewCandidate}
+                language={language}
+                t={t}
+              />
+            </div>
+
+            <StockReflectionCard
+              activeCandidate={activeCandidate}
+              savedReceipt={savedReceipt}
+              inventory={inventory}
+              t={t}
+            />
+          </div>
+        ) : (
+          <>
+            {/* Docked Compact Live Agent Presence Bar (inline, appears when live/listening) */}
+            {isLiveDocked && (
+              <div className="shrink-0 mb-2.5 bg-tealBrand text-white rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-sm ss-msg-enter">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-full bg-canvas border-2 border-[#FF6845] flex items-center justify-center shrink-0">
+                    <BrandMark size={22} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-semibold truncate">
+                        {t.status[live.connectionState] || t.status.listening}
+                      </span>
+                      {live.latency.status === 'measured' && live.latency.latencyMs != null && (
+                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-white/15 font-mono tabular-nums">
+                          {live.latency.latencyMs} ms
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-white/80 truncate">
+                      {live.speakerMuted ? t.voice.micMutedHint : t.voice.agentLabel}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={live.toggleSpeakerMute}
+                    aria-label={live.speakerMuted ? t.voice.unmuteAudio : t.voice.muteAudio}
+                    className="min-h-[40px] min-w-[40px] rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center"
+                  >
+                    {live.speakerMuted ? (
+                      <VolumeX className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Volume2 className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => (live.micActive ? live.stopMicrophone() : live.endSession())}
+                    className="min-h-[40px] px-3 rounded-xl bg-[#FF6845] hover:bg-[#F25734] text-[#202C2B] text-xs font-semibold"
+                  >
+                    {live.micActive ? t.voice.stopMic : t.voice.endSession}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Unified Mobile Conversation Stream */}
+            <div
+              aria-live="polite"
+              className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-0.5 pb-2"
             >
-              {pending.length}
-            </span>
-          )}
-        </button>
+              {/* Compact Helper Card */}
+              {live.transcripts.length === 0 && live.toolTraces.length === 0 && (
+                <div className="bg-surface border border-stoneBorder rounded-2xl p-3.5 ss-msg-enter">
+                  <div className="flex items-start gap-3">
+                    <BrandMark size={34} />
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="text-xs font-semibold text-tealBrand">
+                          {t.voice.agentLabel}
+                        </span>
+                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-surfaceMuted border border-stoneBorder text-inkSecondary">
+                          EN • తెలుగు • हिन्दी
+                        </span>
+                      </div>
+                      <p className="text-sm text-ink leading-snug">{t.voice.welcomeHint}</p>
+                      <p className="text-xs text-inkSecondary leading-snug">{t.voice.examplePrompt}</p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {live.errorCode && t.voice.errors[live.errorCode] && (
+                <p
+                  role="alert"
+                  className="text-xs text-[#92400E] bg-[#FEF3C7] border border-[#FCD34D] rounded-xl px-3.5 py-2.5"
+                >
+                  {t.voice.errors[live.errorCode]}
+                </p>
+              )}
+
+              {/* Messages */}
+              {live.transcripts.map((entry) =>
+                entry.role === 'user' ? (
+                  <div key={entry.id} className="flex flex-col items-end ss-msg-enter">
+                    <div className="max-w-[85%] bg-tealBrand text-white rounded-2xl rounded-tr-sm px-3.5 py-2.5 text-sm shadow-sm">
+                      <p className="leading-relaxed break-words ss-text-apply">{entry.text}</p>
+                    </div>
+                  </div>
+                ) : (
+                  <div key={entry.id} className="flex flex-col items-start space-y-1 ss-msg-enter">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-tealBrand">
+                      <BrandMark size={20} />
+                      <span>{t.voice.agentLabel}</span>
+                      {!entry.finished && <Badge variant="teal">{t.voice.partialTag}</Badge>}
+                    </div>
+                    <div className="max-w-[92%] bg-surface border border-stoneBorder rounded-2xl rounded-tl-sm px-3.5 py-2.5 text-sm text-ink">
+                      <p className="leading-relaxed break-words ss-text-apply">{entry.text}</p>
+                    </div>
+                  </div>
+                )
+              )}
+
+              {/* Tool Actions Card */}
+              {live.toolTraces.length > 0 && (
+                <div className="bg-surface border border-stoneBorder rounded-2xl p-3 space-y-2 ss-msg-enter">
+                  {live.toolTraces.slice(-4).map((tr, idx) => {
+                    const toolLabel = t.voice.tools[tr.tool] || tr.tool;
+                    const phaseLabel = t.voice.phases[tr.phase] || tr.phase;
+                    const done = tr.phase === 'completed' || tr.phase === 'finished';
+                    return (
+                      <div key={tr.id} className="flex items-center justify-between gap-2 text-xs border-l-2 border-tealBrand pl-2.5">
+                        <span className="font-medium text-ink">
+                          {idx + 1}. {toolLabel}
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-tealBrand shrink-0">
+                          {done && <CheckCircle2 className="w-3.5 h-3.5 text-[#15803D]" aria-hidden="true" />}
+                          <span>{phaseLabel}</span>
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Inline Sale Draft Summary Card inside Mobile Chat Stream */}
+              {activeCandidate && (
+                <div className="bg-surface border border-tealBrand/35 rounded-2xl p-3.5 space-y-2.5 ss-msg-enter">
+                  <div className="flex items-center justify-between gap-2 border-b border-stoneBorder pb-2">
+                    <span className="text-xs font-semibold text-ink">
+                      {activeSnap.buyer_name || activeSnap.party_name || t.review.walkIn}
+                    </span>
+                    <Badge variant={activeCandidate.posting_status === 'NEEDS_REVIEW' ? 'amber' : 'teal'}>
+                      {activeCandidate.posting_status === 'NEEDS_REVIEW'
+                        ? t.review.statusNeedsReview
+                        : t.review.statusReady}
+                    </Badge>
+                  </div>
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="text-inkSecondary">{t.review.totalAmount}</span>
+                    <span className="font-semibold text-ink tabular-nums">
+                      {activeSnap.total_amount != null ? formatInr(activeSnap.total_amount, language) : '—'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onToggleMobilePreview?.(true)}
+                      className="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-tealBrand hover:bg-tealBrand-hover text-white text-xs font-semibold"
+                    >
+                      {t.voice.openReview}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div ref={mobileBottomRef} />
+            </div>
+
+            {/* Anchored Bottom Pill Input & Coral Mic + Teal Live/Send (Normal Flex Flow, Zero Overlay) */}
+            <form onSubmit={handleSendText} className="shrink-0 pt-2 pb-1 space-y-1">
+              <div className="flex items-center justify-between px-2 text-[11px] text-inkSecondary">
+                <span className="truncate">{textNotice || t.voice.mobileHint}</span>
+                <span className="shrink-0 font-medium">INR (₹)</span>
+              </div>
+              <div className="bg-surface border border-stoneBorder-strong rounded-[28px] shadow-sm px-2 py-1.5 flex items-center gap-1.5">
+                <label htmlFor="mobile-voice-input" className="sr-only">
+                  {t.voice.typeLabel}
+                </label>
+                <input
+                  id="mobile-voice-input"
+                  type="text"
+                  value={textInput}
+                  onChange={(e) => setTextInput(e.target.value)}
+                  placeholder={t.voice.typePlaceholder}
+                  maxLength={1000}
+                  className="flex-1 min-w-0 min-h-[44px] bg-transparent px-3 text-base text-ink focus:outline-none"
+                />
+
+                {/* Single Live Voice / Send Pill */}
+                {textInput.trim() ? (
+                  <button
+                    type="submit"
+                    disabled={sendingText}
+                    className="h-11 px-4 rounded-full bg-tealBrand hover:bg-tealBrand-hover text-white text-sm font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-40 ss-btn-motion"
+                  >
+                    <Send className="w-4 h-4" aria-hidden="true" />
+                    <span>{t.voice.sendText}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => (live.micActive ? live.stopMicrophone() : live.startMicrophone())}
+                    aria-pressed={live.micActive}
+                    className={`h-11 pl-2 pr-3.5 rounded-full text-sm font-semibold inline-flex items-center gap-2 shrink-0 ss-btn-motion ${
+                      live.micActive
+                        ? 'bg-[#B91C1C] hover:bg-[#991B1B] text-white'
+                        : 'bg-tealBrand hover:bg-tealBrand-hover text-white'
+                    }`}
+                  >
+                    <span className="w-7 h-7 rounded-full bg-canvas flex items-center justify-center shrink-0">
+                      {live.micActive ? (
+                        <MicOff className="w-4 h-4 text-[#B91C1C]" aria-hidden="true" />
+                      ) : (
+                        <AudioLines className="w-4 h-4 text-tealBrand" aria-hidden="true" />
+                      )}
+                    </span>
+                    <span>{live.micActive ? t.voice.stopMic : t.voice.liveBtn}</span>
+                  </button>
+                )}
+              </div>
+            </form>
+          </>
+        )}
       </div>
 
-      {/* Reference 3-Column Agent Workspace Layout fitting strictly inside 100dvh on desktop */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] gap-3.5 items-stretch lg:flex-1 lg:min-h-0">
+      {/* =====================================================================
+          DESKTOP VIEW (lg+): 3-Column Agent | Session Chat | Preview (100dvh)
+         ===================================================================== */}
+      <div className="hidden lg:grid lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] gap-3.5 items-stretch lg:flex-1 lg:min-h-0">
         {/* LEFT COLUMN: Agent Avatar, Lip-Sync Waveform & Coral Mic Controls */}
         <aside
           aria-label={t.voice.agentTitle}
-          className={`lg:col-span-3 lg:h-full lg:min-h-0 lg:overflow-y-auto bg-surface border border-stoneBorder rounded-2xl p-3.5 flex flex-col justify-between gap-2 ss-card-motion ${
-            mobilePanel === 'agent' ? 'flex' : 'hidden lg:flex'
-          }`}
+          className="lg:col-span-3 lg:h-full lg:min-h-0 lg:overflow-y-auto bg-surface border border-stoneBorder rounded-2xl p-3.5 flex flex-col justify-between gap-2 ss-card-motion"
         >
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -166,7 +384,6 @@ export default function VoiceWorkspace({
                 speakerMuted={live.speakerMuted}
               />
 
-              {/* Status & Real Latency Pill */}
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-surfaceMuted border border-stoneBorder text-xs font-medium text-ink tabular-nums">
                 <span>{statusPillText}</span>
               </div>
@@ -187,7 +404,6 @@ export default function VoiceWorkspace({
           </div>
 
           <div className="space-y-2 pt-1">
-            {/* Circular Controls matching reference: Coral Mic + Secondary Control */}
             <div className="flex items-center justify-center gap-3">
               <button
                 type="button"
@@ -247,7 +463,6 @@ export default function VoiceWorkspace({
               )}
             </div>
 
-            {/* Inline Expandable Connection Details (Always visible inside 100dvh, Zero Overlays) */}
             <details className="pt-1.5 border-t border-stoneBorder text-xs group">
               <summary className="min-h-[36px] flex items-center justify-between cursor-pointer font-medium text-ink list-none">
                 <span className="inline-flex items-center gap-1.5">
@@ -282,16 +497,12 @@ export default function VoiceWorkspace({
         {/* CENTER COLUMN: Session Chat & Pinned-Bottom Composer Bar */}
         <section
           aria-label={t.voice.sessionChatTitle}
-          className={`lg:col-span-5 lg:h-full lg:min-h-0 lg:overflow-hidden bg-surface border border-stoneBorder rounded-2xl p-3.5 flex flex-col justify-between min-h-[320px] ss-card-motion ${
-            mobilePanel === 'conversation' ? 'flex' : 'hidden lg:flex'
-          }`}
+          className="lg:col-span-5 lg:h-full lg:min-h-0 lg:overflow-hidden bg-surface border border-stoneBorder rounded-2xl p-3.5 flex flex-col justify-between ss-card-motion"
         >
           <div className="space-y-3 flex-1 flex flex-col min-h-0">
             <div className="flex items-center justify-between border-b border-stoneBorder pb-2.5 shrink-0">
               <h2 className="text-base font-semibold text-ink">{t.voice.sessionChatTitle}</h2>
-              {live.micActive && (
-                <Badge variant="teal">{t.status.listening}</Badge>
-              )}
+              {live.micActive && <Badge variant="teal">{t.status.listening}</Badge>}
             </div>
 
             <div aria-live="polite" className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1">
@@ -318,9 +529,7 @@ export default function VoiceWorkspace({
                         <div className="flex items-center gap-2 text-sm font-semibold text-ink">
                           <BrandMark size={22} />
                           <span>{t.voice.agentLabel}</span>
-                          {!entry.finished && (
-                            <Badge variant="teal">{t.voice.partialTag}</Badge>
-                          )}
+                          {!entry.finished && <Badge variant="teal">{t.voice.partialTag}</Badge>}
                         </div>
                         <div className="max-w-[92%] bg-surface border border-stoneBorder rounded-2xl rounded-tl-sm px-4 py-3 text-base text-ink shadow-sm">
                           <p className="leading-relaxed break-words ss-text-apply">{entry.text}</p>
@@ -329,7 +538,6 @@ export default function VoiceWorkspace({
                     )
                   )}
 
-                  {/* Real Agent Tool Action Card inside Session Chat */}
                   {live.toolTraces.length > 0 && (
                     <div className="flex flex-col items-start space-y-1.5 ss-msg-enter">
                       <div className="flex items-center gap-2 text-sm font-semibold text-ink">
@@ -366,10 +574,9 @@ export default function VoiceWorkspace({
             </div>
           </div>
 
-          {/* Bottom Composer Bar matching reference: Input + Coral Voice Pill + Teal Send */}
           <form onSubmit={handleSendText} className="pt-3 mt-2 border-t border-stoneBorder space-y-1.5 shrink-0">
             {textNotice && <p className="text-xs text-inkSecondary">{textNotice}</p>}
-            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 bg-surfaceMuted border border-stoneBorder-strong rounded-xl p-1.5">
+            <div className="flex items-center gap-2 bg-surfaceMuted border border-stoneBorder-strong rounded-xl p-1.5">
               <label htmlFor="voice-text-input" className="sr-only">
                 {t.voice.typeLabel}
               </label>
@@ -420,11 +627,7 @@ export default function VoiceWorkspace({
         </section>
 
         {/* RIGHT COLUMN: Preview (Sale Draft / Invoice + Live Stock Reflection) */}
-        <div
-          className={`lg:col-span-4 lg:h-full lg:min-h-0 lg:overflow-y-auto space-y-3 pr-0.5 ${
-            mobilePanel === 'review' ? 'block' : 'hidden lg:block'
-          }`}
-        >
+        <div className="lg:col-span-4 lg:h-full lg:min-h-0 lg:overflow-y-auto space-y-3 pr-0.5">
           <div className="bg-surface border border-stoneBorder rounded-2xl p-4 space-y-2.5">
             <h2 className="text-base font-semibold text-ink">{t.voice.previewTitle}</h2>
             <SaleReviewCard
@@ -434,15 +637,7 @@ export default function VoiceWorkspace({
               validationByCandidate={validationByCandidate}
               savedReceipt={savedReceipt}
               onClearSavedReceipt={onClearSavedReceipt}
-              conversationId={live.conversationId}
-              requestId={
-                activeCandidate
-                  ? getRequestId?.(
-                      activeCandidate.candidate_id,
-                      activeCandidate.revision || activeCandidate.snapshot_sha256
-                    )
-                  : undefined
-              }
+              getRequestId={getRequestId}
               onApproveException={onApproveException}
               onConfirmSale={onConfirmSale}
               onCancelDraft={onCancelDraft}

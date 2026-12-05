@@ -1,5 +1,5 @@
 import React from 'react';
-import { Building2, LogOut, RefreshCw } from 'lucide-react';
+import { Building2, FileText, LogOut, Menu, RefreshCw } from 'lucide-react';
 import BrandMark from '../common/BrandMark';
 import Badge from '../common/Badge';
 
@@ -25,6 +25,10 @@ export default function Header({
   onLogout,
   connectionState = 'idle',
   pendingCount = 0,
+  mobilePreviewOpen = false,
+  onToggleMobilePreview,
+  mobileNavOpen = false,
+  onToggleMobileNav,
   t,
 }) {
   const tabs = [
@@ -42,14 +46,25 @@ export default function Header({
 
   return (
     <header className="border-b border-stoneBorder bg-surface shrink-0">
-      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 lg:gap-4">
-        {/* Brand + Business + Status */}
+      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 py-2 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 lg:gap-4">
+        {/* Brand + Business + Status (Mobile top bar matches reference) */}
         <div className="flex items-center justify-between gap-2 min-w-0">
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            {/* Mobile-only Left Sidebar Toggle */}
+            <button
+              type="button"
+              onClick={() => onToggleMobileNav?.(!mobileNavOpen)}
+              aria-expanded={mobileNavOpen}
+              aria-label={t.voice.menuLabel}
+              className="lg:hidden min-h-[44px] min-w-[44px] -ml-1 rounded-xl text-ink hover:bg-surfaceHover inline-flex items-center justify-center ss-btn-motion"
+            >
+              <Menu className="w-5 h-5" aria-hidden="true" />
+            </button>
+
             <BrandMark size={30} />
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="font-semibold text-base text-ink tracking-tight whitespace-nowrap">
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                <span className="font-semibold text-sm sm:text-base text-ink tracking-tight whitespace-nowrap">
                   {t.appName}
                 </span>
                 <span className="hidden xl:inline text-inkSecondary text-xs">/</span>
@@ -60,42 +75,57 @@ export default function Header({
               </div>
               <p className="text-xs text-inkSecondary flex items-center gap-1 truncate">
                 <Building2 className="w-3 h-3 shrink-0 text-tealBrand" aria-hidden="true" />
-                <span className="font-medium text-ink truncate max-w-[160px] sm:max-w-[220px]">
+                <span className="font-medium text-ink truncate max-w-[130px] sm:max-w-[220px]">
                   {businessName}
                 </span>
               </p>
             </div>
           </div>
 
-          {/* Mobile-only right actions */}
+          {/* Mobile-only Right Trigger: Draft & Stock Pill */}
           <div className="flex lg:hidden items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={onRefresh}
-              disabled={refreshing}
-              className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-stoneBorder bg-surface hover:bg-surfaceHover text-ink inline-flex items-center justify-center disabled:opacity-50 ss-btn-motion"
-              title={t.header.refresh}
-              aria-label={t.header.refresh}
+              onClick={() => {
+                if (activeTab !== 'voice') {
+                  setActiveTab('voice');
+                  onToggleMobilePreview?.(true);
+                } else {
+                  onToggleMobilePreview?.(!mobilePreviewOpen);
+                }
+                onToggleMobileNav?.(false);
+              }}
+              aria-pressed={activeTab === 'voice' && mobilePreviewOpen}
+              className={`min-h-[40px] px-2.5 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 ss-btn-motion ${
+                activeTab === 'voice' && mobilePreviewOpen
+                  ? 'bg-tealBrand text-white border-tealBrand'
+                  : 'bg-surface border-stoneBorder text-ink hover:bg-surfaceHover'
+              }`}
             >
-              <RefreshCw
-                className={`w-4 h-4 text-tealBrand ${refreshing ? 'animate-spin' : ''}`}
+              <FileText
+                className={`w-4 h-4 ${
+                  activeTab === 'voice' && mobilePreviewOpen ? 'text-white' : 'text-tealBrand'
+                }`}
                 aria-hidden="true"
               />
-            </button>
-            <button
-              type="button"
-              onClick={onLogout}
-              className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-stoneBorder bg-surface hover:bg-[#FEF2F2] hover:border-[#FECACA] text-inkSecondary hover:text-[#B91C1C] inline-flex items-center justify-center ss-btn-motion"
-              title={t.header.signOut}
-              aria-label={t.header.signOut}
-            >
-              <LogOut className="w-4 h-4" aria-hidden="true" />
+              <span>{t.voice.draftAndStock}</span>
+              <span
+                className={`min-w-[18px] h-[18px] px-1 rounded-full text-[11px] font-bold inline-flex items-center justify-center tabular-nums ${
+                  pendingCount > 0
+                    ? 'bg-[#FF6845] text-[#202C2B]'
+                    : activeTab === 'voice' && mobilePreviewOpen
+                    ? 'bg-white/20 text-white'
+                    : 'bg-surfaceMuted text-inkSecondary'
+                }`}
+              >
+                {pendingCount}
+              </span>
             </button>
           </div>
         </div>
 
-        {/* Navigation Tabs (Inline single-bar on lg+) */}
-        <nav aria-label="Workspace navigation" className="overflow-x-auto no-scrollbar border-t lg:border-t-0 border-stoneBorder/70 pt-1.5 lg:pt-0">
+        {/* Desktop Navigation Tabs (Inline single-bar on lg+) */}
+        <nav aria-label="Workspace navigation" className="hidden lg:block overflow-x-auto no-scrollbar">
           <div className="flex items-center gap-1 min-w-max">
             {tabs.map((tab) => {
               const isActive = activeTab === tab.id;
@@ -105,7 +135,7 @@ export default function Header({
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
                   aria-current={isActive ? 'page' : undefined}
-                  className={`min-h-[44px] lg:min-h-[40px] px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap inline-flex items-center gap-1.5 ss-btn-motion ${
+                  className={`min-h-[40px] px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap inline-flex items-center gap-1.5 ss-btn-motion ${
                     isActive
                       ? 'bg-tealBrand text-white font-semibold'
                       : 'text-inkSecondary hover:text-ink hover:bg-surfaceHover'

@@ -35,6 +35,7 @@ import {
 } from './api/workflowApi';
 
 import Header from './components/layout/Header';
+import MobileSidebar from './components/layout/MobileSidebar';
 import Footer from './components/layout/Footer';
 import AlertBanner from './components/common/AlertBanner';
 import LoadingSpinner from './components/common/LoadingSpinner';
@@ -60,6 +61,8 @@ export default function App() {
   const [startupError, setStartupError] = useState(false);
 
   const [activeTab, setActiveTab] = useState('voice');
+  const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [summary, setSummary] = useState(null);
   const [inventory, setInventory] = useState([]);
   const [parties, setParties] = useState([]);
@@ -473,8 +476,32 @@ export default function App() {
     (c) => c.posting_status !== 'POSTED' && c.posting_status !== 'CANCELLED'
   ).length;
 
+  const isVoiceTab = activeTab === 'voice';
+
   return (
-    <div className="min-h-screen lg:h-dvh lg:overflow-hidden bg-canvas text-ink flex flex-col font-sans" lang={activeLanguage}>
+    <div
+      className={`${isVoiceTab || mobileNavOpen ? 'h-dvh overflow-hidden' : 'min-h-screen lg:h-dvh lg:overflow-hidden'} bg-canvas text-ink flex flex-row lg:flex-col font-sans`}
+      lang={activeLanguage}
+    >
+      <MobileSidebar
+        open={mobileNavOpen}
+        onClose={() => setMobileNavOpen(false)}
+        session={session}
+        activeTab={activeTab}
+        onSelectTab={(tabId) => {
+          setActiveTab(tabId);
+          if (tabId !== 'voice') setMobilePreviewOpen(false);
+        }}
+        onRefresh={() => fetchDashboardData()}
+        refreshing={refreshing}
+        onLogout={handleLogout}
+        pendingCount={pendingCount}
+        inventoryCount={inventory.length}
+        latencyMs={live.latency.status === 'measured' ? live.latency.latencyMs : null}
+        t={t}
+      />
+
+      <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
       <Header
         session={session}
         activeTab={activeTab}
@@ -484,6 +511,10 @@ export default function App() {
         onLogout={handleLogout}
         connectionState={live.connectionState}
         pendingCount={pendingCount}
+        mobilePreviewOpen={mobilePreviewOpen}
+        onToggleMobilePreview={setMobilePreviewOpen}
+        mobileNavOpen={mobileNavOpen}
+        onToggleMobileNav={setMobileNavOpen}
         t={t}
       />
 
@@ -492,11 +523,11 @@ export default function App() {
         onClose={() => setActionMessage(null)}
       />
 
-      <main className="flex-1 lg:min-h-0 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-3 flex flex-col">
+      <main className={`flex-1 min-h-0 w-full max-w-[1440px] mx-auto px-3 sm:px-6 ${isVoiceTab ? 'py-2 sm:py-3' : 'py-3'} flex flex-col`}>
         <div
           key={activeTab}
-          className={`ss-page-transition lg:flex-1 lg:min-h-0 ${
-            activeTab === 'voice' ? 'lg:flex lg:flex-col' : 'lg:overflow-y-auto pr-0.5'
+          className={`ss-page-transition flex-1 min-h-0 ${
+            isVoiceTab ? 'flex flex-col' : 'overflow-y-auto pr-0.5'
           }`}
         >
           {activeTab === 'voice' && (
@@ -516,6 +547,8 @@ export default function App() {
               onClarifyCandidate={handleClarifyCandidate}
               onReviewCandidate={handleReviewCandidate}
               onFallbackTextSubmit={handleFallbackTextSubmit}
+              mobilePreviewOpen={mobilePreviewOpen}
+              onToggleMobilePreview={setMobilePreviewOpen}
               language={activeLanguage}
               t={t}
             />
@@ -601,7 +634,10 @@ export default function App() {
         </div>
       </main>
 
-      <Footer t={t} />
+      <div className={isVoiceTab ? 'hidden lg:block' : ''}>
+        <Footer t={t} />
+      </div>
+      </div>
     </div>
   );
 }
