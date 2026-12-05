@@ -13,10 +13,8 @@ from pydantic import BaseModel, Field
 from app.services.persistence import ledger
 from app.pipeline import PipelineService
 from app.schemas.transaction import ProcessingResult
-from typing import Literal
-from pydantic import BaseModel, Field
 from app.schemas.speech import TextToSpeechRequest, TextToSpeechResponse
-from app.services.speech import synthesize_gemini_audio_bytes, synthesize_speech
+from app.services.speech import synthesize_speech
 
 from app.core.security import SessionIdentity, dashboard_identity
 from app.core.observability import unavailable
@@ -161,28 +159,6 @@ async def generate_speech(payload: TextToSpeechRequest, identity: SessionIdentit
         )
     except Exception as exc:
         raise unavailable(logger, "dashboard.speech_synthesis", exc) from None
-
-class OnboardingSpeechRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=500)
-    language: Literal["en", "te", "hi", "ta"] = "en"
-
-
-@router.post("/speech/onboarding", summary="Hosted TTS for onboarding prompts")
-async def synthesize_onboarding_speech(payload: OnboardingSpeechRequest):
-    """Synthesize short onboarding prompt audio for languages lacking browser voices."""
-    import base64
-    from fastapi.concurrency import run_in_threadpool
-    try:
-        audio_bytes, mime_type = await run_in_threadpool(
-            synthesize_gemini_audio_bytes, payload.text, payload.language
-        )
-        return {
-            "audio_base64": base64.b64encode(audio_bytes).decode("ascii"),
-            "mime_type": mime_type,
-        }
-    except Exception as exc:
-        raise unavailable(logger, "onboarding.speech_synthesis", exc, "Hosted speech unavailable") from None
-
 
 @router.get("/speech/download", summary="Download generated audio")
 async def download_speech(audio_path: str, identity: SessionIdentity = Depends(dashboard_identity)):

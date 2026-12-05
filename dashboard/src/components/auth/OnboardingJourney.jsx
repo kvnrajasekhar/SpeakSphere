@@ -1,9 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Mic, MicOff, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Mic, MicOff } from 'lucide-react';
 import BrandMark from '../common/BrandMark';
 import LoginView from './LoginView';
-import { LAUNCH_LANGUAGES, copyFor, onboardingCopy, promptFor } from './onboardingCopy';
-import useSpokenPrompt from './useSpokenPrompt';
+import { LAUNCH_LANGUAGES, copyFor, onboardingCopy } from './onboardingCopy';
 import useSpeechAnswer from './useSpeechAnswer';
 
 const steps = ['language', 'sign_in', 'name', 'business_name', 'phone_number'];
@@ -23,13 +22,11 @@ export default function OnboardingJourney({
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [muted, setMuted] = useState(false);
   const heading = useRef(null);
 
   const step = view || progress.step;
   const activeLanguage = progress.preferred_language || 'en';
   const copy = copyFor(activeLanguage);
-  const { speak, unavailable } = useSpokenPrompt(promptFor(copy, step), copy.locale, muted);
   const index = Math.max(0, steps.indexOf(step));
 
   const {
@@ -110,16 +107,6 @@ export default function OnboardingJourney({
             <BrandMark size={28} />
             <span>SpeakSphere</span>
           </span>
-          <button
-            type="button"
-            onClick={() => setMuted(!muted)}
-            className="min-h-[44px] px-3 py-2 rounded-lg border border-stoneBorder bg-surface hover:bg-surfaceHover text-ink text-sm font-medium inline-flex items-center gap-2"
-            aria-label={muted ? copy.unmute : copy.mute}
-            aria-pressed={muted}
-          >
-            {muted ? <VolumeX aria-hidden="true" className="w-4 h-4 text-inkSecondary" /> : <Volume2 aria-hidden="true" className="w-4 h-4 text-tealBrand" />}
-            <span className="hidden sm:inline">{muted ? copy.unmute : copy.mute}</span>
-          </button>
         </div>
       </header>
 
@@ -171,7 +158,6 @@ export default function OnboardingJourney({
                     lang={code}
                     disabled={busy}
                     onClick={() => {
-                      speak(language.greeting, language.locale);
                       save(code);
                     }}
                     className={`min-h-[56px] text-left rounded-xl border-2 px-5 py-4 text-xl font-medium bg-surface hover:bg-surfaceHover disabled:opacity-50 flex items-center justify-between gap-3 ${
@@ -328,14 +314,6 @@ export default function OnboardingJourney({
               <span>{step === 'sign_in' || step === 'name' ? copy.changeLanguage : copy.back}</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => speak()}
-            className="min-h-[44px] rounded-lg px-3.5 py-2 hover:bg-surfaceHover text-ink font-medium inline-flex items-center gap-2"
-          >
-            <Volume2 aria-hidden="true" className="w-4 h-4 text-tealBrand" />
-            <span>{copy.listen}</span>
-          </button>
           {session && (
             <button
               type="button"
@@ -348,11 +326,6 @@ export default function OnboardingJourney({
           )}
         </div>
 
-        {unavailable && !muted && (
-          <p role="status" className="mt-3 text-sm leading-relaxed text-inkSecondary">
-            {copy.speechUnavailable}
-          </p>
-        )}
       </div>
     </main>
   );
