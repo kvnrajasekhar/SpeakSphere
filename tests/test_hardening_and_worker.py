@@ -60,3 +60,12 @@ def test_apply_migrations_requires_database_url(tmp_path: Path):
         assert False, "Expected ValueError"
     except ValueError as exc:
         assert "DATABASE_URL" in str(exc)
+
+
+def test_session_migration_preserves_onboarding_tables_for_active_callers():
+    migrations_dir = Path(__file__).resolve().parent.parent / "models" / "migrations"
+    sql_files = {p.name: p.read_text(encoding="utf-8") for p in sorted(migrations_dir.glob("*.sql"))}
+    assert "20261205_session_revocation.sql" in sql_files
+    assert "20261205_outbox_merchant_discovery.sql" in sql_files
+    for name, content in sql_files.items():
+        assert "DROP TABLE" not in content.upper(), f"Unexpected DROP TABLE in {name}"

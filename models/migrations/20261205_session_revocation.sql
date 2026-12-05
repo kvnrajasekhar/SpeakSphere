@@ -1,5 +1,7 @@
--- Versioned migration: add server-side session revocation, migration tracking,
--- and retire obsolete WhatsApp phone-onboarding tables while preserving all financial data.
+-- Versioned migration: add server-side session revocation and migration tracking.
+-- Deferred: dropping merchant_onboarding_events / merchant_onboarding_sessions
+-- remains separate until app/api/v1/admin_endpoints.py and
+-- app/services/postgres_onboarding.py no longer reference them.
 BEGIN;
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -25,7 +27,7 @@ DO $$
 BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'session_revocations' AND policyname = 'merchant_scope'
+        WHERE schemaname = current_schema() AND tablename = 'session_revocations' AND policyname = 'merchant_scope'
     ) THEN
         CREATE POLICY merchant_scope ON session_revocations
             USING (merchant_id = nullif(current_setting('app.merchant_id', true), '')::uuid
@@ -37,9 +39,5 @@ BEGIN
         GRANT SELECT, INSERT, DELETE ON session_revocations TO speaksphere_app;
     END IF;
 END $$;
-
--- Retire legacy WhatsApp phone-onboarding tables (financial tables remain untouched).
-DROP TABLE IF EXISTS merchant_onboarding_events;
-DROP TABLE IF EXISTS merchant_onboarding_sessions;
 
 COMMIT;
