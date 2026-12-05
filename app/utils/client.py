@@ -28,7 +28,7 @@ def get_genai_client(api_version: str | None = None) -> genai.Client:
     if os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "").lower() == "true":
         from config import settings
         project = os.getenv("GOOGLE_CLOUD_PROJECT") or settings.GCP_PROJECT_ID
-        location = os.getenv("GEMINI_VERTEX_LOCATION") or os.getenv("GOOGLE_CLOUD_LOCATION") or "us-central1"
+        location = os.getenv("GEMINI_VERTEX_LOCATION") or os.getenv("GOOGLE_CLOUD_LOCATION") or settings.GCP_REGION
         kwargs: dict = {"vertexai": True, "project": project, "location": location}
         if api_version:
             kwargs["http_options"] = {"api_version": api_version}
