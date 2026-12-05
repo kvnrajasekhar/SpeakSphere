@@ -26,6 +26,10 @@ const INITIAL_METRICS = {
   lastConnectionSummary: null,
 };
 
+// Batch ~100ms of 16kHz mono 16-bit PCM (3200 bytes) per frame (~10 frames/sec)
+// so we never flood the backend's 64-entry BoundedLiveQueue.
+const TARGET_PCM_CHUNK_BYTES = 3200;
+
 function buildLiveWebSocketUrl() {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${protocol}//${window.location.host}/api/v1/voice/live`;
@@ -66,9 +70,15 @@ export default function useLiveVoice({
   const micStreamRef = useRef(null);
   const workletNodeRef = useRef(null);
   const scriptNodeRef = useRef(null);
+  const silentGainRef = useRef(null);
   const workletUrlRef = useRef(null);
+  const pcmAccumRef = useRef([]);
+  const pcmAccumBytesRef = useRef(0);
 
   const playbackCtxRef = useRef(null);
+  const playbackAnalyserRef = useRef(null);
+  const captureAnalyserRef = useRef(null);
+  const freqScratchRef = useRef(new Uint8Array(32));
   const nextPlayTimeRef = useRef(0);
   const activeSourcesRef = useRef(new Set());
   const pendingAudioMetaRef = useRef(null);
@@ -95,6 +105,24 @@ export default function useLiveVoice({
     speakerMutedRef.current = speakerMuted;
   }, [speakerMuted]);
 
+  const ensurePlaybackContext = useCallback(() => {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!playbackCtxRef.current || playbackCtxRef.current.state === 'closed') {
+      playbackCtxRef.current = new AudioCtx();
+      const analyser = playbackCtxRef.current.createAnalyser();
+      analyser.fftSize = 64;
+      analyser.smoothingTimeConstant = 0.72;
+      analyser.connect(playbackCtxRef.current.destination);
+      playbackAnalyserRef.current = analyser;
+      nextPlayTimeRef.current = playbackCtxRef.current.currentTime;
+    }
+    if (playbackCtxRef.current.state === 'suspended') {
+      playbackCtxRef.current.resume().catch(() => {});
+    }
+    return playbackCtxRef.current;
+  }, []);
+
   const stopPlayback = useCallback(() => {
     pendingAudioMetaRef.current = null;
     minValidGenerationRef.current = activeGenerationRef.current + 1;
@@ -114,10 +142,60 @@ export default function useLiveVoice({
     }
   }, []);
 
+  const sendJson = useCallback((payload) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify(payload));
+    return true;
+  }, []);
+
+  const sendPcmBytes = useCallback((bytes) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !bytes?.byteLength) return false;
+    if (inputBytesRef.current + bytes.byteLength > MAX_SESSION_INPUT_BYTES) {
+      setErrorCode('sessionExpired');
+      return false;
+    }
+    ws.send(bytes);
+    inputBytesRef.current += bytes.byteLength;
+    const nextTotal = inputBytesRef.current;
+    setMetrics((prev) => ({ ...prev, inputBytesSent: nextTotal }));
+    return true;
+  }, []);
+
+  const flushPcmBuffer = useCallback((force = false) => {
+    if (!force && pcmAccumBytesRef.current < TARGET_PCM_CHUNK_BYTES) return;
+    if (pcmAccumBytesRef.current === 0) return;
+
+    const merged = new Uint8Array(pcmAccumBytesRef.current);
+    let offset = 0;
+    for (const part of pcmAccumRef.current) {
+      merged.set(part, offset);
+      offset += part.byteLength;
+    }
+    pcmAccumRef.current = [];
+    pcmAccumBytesRef.current = 0;
+
+    const usableLen = merged.byteLength - (merged.byteLength % 2);
+    if (usableLen <= 0) return;
+
+    const chunks = splitEvenChunks(merged.subarray(0, usableLen), 6400);
+    for (const chunk of chunks) {
+      sendPcmBytes(chunk);
+    }
+  }, [sendPcmBytes]);
+
   const stopMicCapture = useCallback((sendAudioEnd = true) => {
     wantMicRef.current = false;
     setMicActive(false);
     setMicLevel(0);
+
+    if (sendAudioEnd) {
+      flushPcmBuffer(true);
+    } else {
+      pcmAccumRef.current = [];
+      pcmAccumBytesRef.current = 0;
+    }
 
     if (workletNodeRef.current) {
       try {
@@ -137,6 +215,14 @@ export default function useLiveVoice({
       }
       scriptNodeRef.current = null;
     }
+    if (silentGainRef.current) {
+      try {
+        silentGainRef.current.disconnect();
+      } catch {
+        // Ignore
+      }
+      silentGainRef.current = null;
+    }
     if (workletUrlRef.current) {
       URL.revokeObjectURL(workletUrlRef.current);
       workletUrlRef.current = null;
@@ -146,6 +232,7 @@ export default function useLiveVoice({
       micStreamRef.current = null;
     }
     if (captureCtxRef.current) {
+      captureAnalyserRef.current = null;
       captureCtxRef.current.close().catch(() => {});
       captureCtxRef.current = null;
     }
@@ -157,43 +244,12 @@ export default function useLiveVoice({
         // Ignore socket write error on teardown
       }
     }
-  }, []);
-
-  const sendJson = useCallback((payload) => {
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    ws.send(JSON.stringify(payload));
-    return true;
-  }, []);
-
-  const sendPcmBytes = useCallback((bytes) => {
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN || !bytes?.byteLength) return false;
-    if (inputBytesRef.current + bytes.byteLength > MAX_SESSION_INPUT_BYTES) {
-      stopMicCapture(true);
-      setErrorCode('sessionExpired');
-      return false;
-    }
-    ws.send(bytes);
-    inputBytesRef.current += bytes.byteLength;
-    const nextTotal = inputBytesRef.current;
-    setMetrics((prev) => ({ ...prev, inputBytesSent: nextTotal }));
-    return true;
-  }, [stopMicCapture]);
+  }, [flushPcmBuffer]);
 
   const schedulePcmPlayback = useCallback((arrayBuffer, sampleRate) => {
     if (speakerMutedRef.current) return;
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-
-    if (!playbackCtxRef.current || playbackCtxRef.current.state === 'closed') {
-      playbackCtxRef.current = new AudioCtx();
-      nextPlayTimeRef.current = playbackCtxRef.current.currentTime;
-    }
-    const ctx = playbackCtxRef.current;
-    if (ctx.state === 'suspended') {
-      ctx.resume().catch(() => {});
-    }
+    const ctx = ensurePlaybackContext();
+    if (!ctx) return;
 
     const float32 = pcm16ToFloat32(arrayBuffer);
     if (float32.length === 0) return;
@@ -203,7 +259,11 @@ export default function useLiveVoice({
 
     const source = ctx.createBufferSource();
     source.buffer = audioBuffer;
-    source.connect(ctx.destination);
+    if (playbackAnalyserRef.current) {
+      source.connect(playbackAnalyserRef.current);
+    } else {
+      source.connect(ctx.destination);
+    }
 
     const now = ctx.currentTime;
     const startAt = Math.max(now + 0.02, nextPlayTimeRef.current);
@@ -218,17 +278,22 @@ export default function useLiveVoice({
     };
     source.start(startAt);
     setConnectionState('speaking');
-  }, []);
+  }, [ensurePlaybackContext]);
 
   const mergeTranscript = useCallback((role, text, finished) => {
     if (!text) return;
     setTranscripts((prev) => {
       const last = prev[prev.length - 1];
-      if (last && last.role === role && !last.finished) {
+      const canMerge = last && last.role === role &&
+        (!last.finished || text === last.text || text.startsWith(last.text) || last.text.startsWith(text));
+
+      if (canMerge) {
         const updated = [...prev];
+        let nextText;
+        nextText = text.length >= last.text.length ? text : last.text;
         updated[updated.length - 1] = {
           ...last,
-          text: finished ? text : text,
+          text: nextText,
           finished: Boolean(finished),
         };
         return updated.slice(-60);
@@ -479,7 +544,7 @@ export default function useLiveVoice({
           reject(new Error(`WebSocket closed (${event.code})`));
         }
 
-        if (manualCloseRef.current || event.code === 1000 || event.code === 1013 || event.code === 1008) {
+        if (manualCloseRef.current || event.code === 1000 || event.code === 1013) {
           stopMicCapture(false);
           setConnectionState((curr) => (curr === 'not_configured' ? 'not_configured' : 'ended'));
           return;
@@ -487,6 +552,12 @@ export default function useLiveVoice({
 
         stopMicCapture(false);
         callbacksRef.current.onRecoveryNeeded?.();
+
+        if (event.code === 1008) {
+          setErrorCode('disconnected');
+          setConnectionState('unavailable');
+          return;
+        }
 
         if (reconnectAttemptRef.current < 3) {
           const delayMs = 1000 * 2 ** reconnectAttemptRef.current;
@@ -521,6 +592,7 @@ export default function useLiveVoice({
   const startMicrophone = useCallback(async () => {
     if (micActive) return;
     setErrorCode('');
+    ensurePlaybackContext();
 
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!navigator.mediaDevices?.getUserMedia || !AudioCtx) {
@@ -569,13 +641,28 @@ export default function useLiveVoice({
     }
 
     const source = ctx.createMediaStreamSource(stream);
+    const capAnalyser = ctx.createAnalyser();
+    capAnalyser.fftSize = 64;
+    capAnalyser.smoothingTimeConstant = 0.72;
+    source.connect(capAnalyser);
+    captureAnalyserRef.current = capAnalyser;
+
+    const silentGain = ctx.createGain();
+    silentGain.gain.value = 0;
+    silentGain.connect(ctx.destination);
+    silentGainRef.current = silentGain;
+
+    pcmAccumRef.current = [];
+    pcmAccumBytesRef.current = 0;
+
     const processFloatFrame = (float32) => {
       if (!wantMicRef.current || wsRef.current?.readyState !== WebSocket.OPEN) return;
       const { pcmBytes, rms } = downsampleToInt16Pcm(float32, ctx.sampleRate, negotiatedFormat.inputRate);
       setMicLevel(rms);
-      const chunks = splitEvenChunks(pcmBytes, 6400);
-      for (const chunk of chunks) {
-        sendPcmBytes(chunk);
+      if (pcmBytes.byteLength > 0) {
+        pcmAccumRef.current.push(pcmBytes);
+        pcmAccumBytesRef.current += pcmBytes.byteLength;
+        flushPcmBuffer(false);
       }
     };
 
@@ -587,27 +674,34 @@ export default function useLiveVoice({
         const workletNode = new AudioWorkletNode(ctx, 'speaksphere-capture-processor');
         workletNode.port.onmessage = (event) => processFloatFrame(event.data);
         source.connect(workletNode);
-        workletNode.connect(ctx.destination);
+        workletNode.connect(silentGain);
         workletNodeRef.current = workletNode;
       } catch {
-        // Fallback to ScriptProcessorNode if AudioWorklet module loading is blocked
         const scriptNode = ctx.createScriptProcessor(4096, 1, 1);
         scriptNode.onaudioprocess = (e) => processFloatFrame(e.inputBuffer.getChannelData(0));
         source.connect(scriptNode);
-        scriptNode.connect(ctx.destination);
+        scriptNode.connect(silentGain);
         scriptNodeRef.current = scriptNode;
       }
     } else {
       const scriptNode = ctx.createScriptProcessor(4096, 1, 1);
       scriptNode.onaudioprocess = (e) => processFloatFrame(e.inputBuffer.getChannelData(0));
       source.connect(scriptNode);
-      scriptNode.connect(ctx.destination);
+      scriptNode.connect(silentGain);
       scriptNodeRef.current = scriptNode;
     }
 
     setMicActive(true);
     setConnectionState('listening');
-  }, [connectSocket, micActive, negotiatedFormat.inputRate, sendPcmBytes, stopMicCapture, stopPlayback]);
+  }, [
+    connectSocket,
+    ensurePlaybackContext,
+    flushPcmBuffer,
+    micActive,
+    negotiatedFormat.inputRate,
+    stopMicCapture,
+    stopPlayback,
+  ]);
 
   const stopMicrophone = useCallback(() => {
     stopMicCapture(true);
@@ -637,6 +731,7 @@ export default function useLiveVoice({
   const sendTextCommand = useCallback(async (text) => {
     const trimmed = String(text || '').trim();
     if (!trimmed) return false;
+    ensurePlaybackContext();
     stopPlayback();
     mergeTranscript('user', trimmed, true);
 
@@ -651,7 +746,7 @@ export default function useLiveVoice({
       setConnectionState('processing');
     }
     return ok;
-  }, [connectSocket, mergeTranscript, sendJson, stopPlayback]);
+  }, [connectSocket, ensurePlaybackContext, mergeTranscript, sendJson, stopPlayback]);
 
   const sendCandidateCommand = useCallback((type, candidateId, revision, requestId) => {
     return sendJson({
@@ -685,11 +780,52 @@ export default function useLiveVoice({
         wsRef.current = null;
       }
       if (playbackCtxRef.current) {
+        playbackAnalyserRef.current = null;
         playbackCtxRef.current.close().catch(() => {});
         playbackCtxRef.current = null;
       }
     };
   }, [stopMicCapture, stopPlayback]);
+
+  const sampleAudioFrame = useCallback((outBands) => {
+    const isSpeaking = activeSourcesRef.current.size > 0 && !speakerMutedRef.current;
+    const isListening = wantMicRef.current;
+    const analyser = isSpeaking
+      ? playbackAnalyserRef.current
+      : isListening
+      ? captureAnalyserRef.current
+      : null;
+
+    if (!analyser) {
+      if (outBands) {
+        for (let i = 0; i < outBands.length; i += 1) outBands[i] = 0;
+      }
+      return { overall: 0, isSpeaking, isListening };
+    }
+
+    const buf = freqScratchRef.current;
+    if (buf.length !== analyser.frequencyBinCount) {
+      freqScratchRef.current = new Uint8Array(analyser.frequencyBinCount);
+    }
+    analyser.getByteFrequencyData(freqScratchRef.current);
+
+    const bins = freqScratchRef.current;
+    let sum = 0;
+    const targetLen = outBands ? outBands.length : 16;
+    const step = Math.max(1, Math.floor(bins.length / targetLen));
+
+    for (let i = 0; i < targetLen; i += 1) {
+      const val = bins[Math.min(bins.length - 1, i * step)] / 255;
+      if (outBands) outBands[i] = val;
+      sum += val;
+    }
+
+    return {
+      overall: Math.min(1, sum / Math.max(1, targetLen)),
+      isSpeaking,
+      isListening,
+    };
+  }, []);
 
   return {
     connectionState,
@@ -703,6 +839,8 @@ export default function useLiveVoice({
     latency,
     transcripts,
     toolTraces,
+    appendAgentMessage: (text) => mergeTranscript('agent', text, true),
+    sampleAudioFrame,
     startMicrophone,
     stopMicrophone,
     endSession,

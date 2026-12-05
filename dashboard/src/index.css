@@ -1,5 +1,5 @@
 /* hallmark: v2-app-screen · theme: ivory-teal-coral (palette 4) · font: Noto Sans + Telugu + Devanagari */
-/* critique: palette 4 user-confirmed tokens with semantic state separation and zero overlays */
+/* critique: palette 4 tokens, engineered 420-460ms ease-out transitions, and zero overlays */
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -14,6 +14,7 @@
   --brand-primary-hover: #114E4A;
   --brand-primary-tint: #E4F0EE;
   --brand-accent: #FF6845;
+  --brand-accent-hover: #F25734;
 
   --text-primary: #202C2B;
   --text-secondary: #52635F;
@@ -34,6 +35,7 @@
   --status-danger-border: #FECACA;
 
   --focus-ring: #17645F;
+  --ease-engineered: cubic-bezier(0.165, 0.84, 0.44, 1);
   --font-sans: 'Noto Sans', 'Noto Sans Telugu', 'Noto Sans Devanagari', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
@@ -57,6 +59,68 @@ body {
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Deliberate 420-460ms ease-out transitions (transform + opacity only) */
+@keyframes ssPageEnter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ssMessageEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ssTextApply {
+  from {
+    opacity: 0.35;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ss-page-transition {
+  animation: ssPageEnter 450ms var(--ease-engineered) both;
+}
+
+.ss-msg-enter {
+  animation: ssMessageEnter 420ms var(--ease-engineered) both;
+}
+
+.ss-text-apply {
+  animation: ssTextApply 360ms var(--ease-engineered) both;
+}
+
+.ss-btn-motion {
+  transition: transform 320ms var(--ease-engineered), background-color 320ms var(--ease-engineered), border-color 320ms var(--ease-engineered);
+}
+
+.ss-btn-motion:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.ss-btn-motion:active:not(:disabled) {
+  transform: translateY(0) scale(0.985);
+}
+
+.ss-card-motion {
+  transition: transform 400ms var(--ease-engineered), border-color 400ms var(--ease-engineered);
 }
 
 /* Hide scrollbar for horizontal tabs on narrow screens */

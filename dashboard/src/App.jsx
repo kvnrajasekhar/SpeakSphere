@@ -42,6 +42,7 @@ import AccountSettingsView from './components/auth/AccountSettingsView';
 
 import VoiceWorkspace from './features/voice/VoiceWorkspace';
 import useLiveVoice from './features/voice/useLiveVoice';
+import TelemetryTab from './features/telemetry/TelemetryTab';
 import TransactionsTab from './features/transactions/TransactionsTab';
 import InventoryTab from './features/inventory/InventoryTab';
 import ExtractorTab from './features/extractor/ExtractorTab';
@@ -377,16 +378,30 @@ export default function App() {
   };
 
   const handleFallbackTextSubmit = async (rawText) => {
-    const data = await extractTransaction({
-      merchantId: MERCHANT_ID,
-      businessName: session?.business_name,
-      demoText: rawText,
-    });
-    if (data?.staged_candidates?.[0]?.candidate_id) {
-      setSelectedCandidateId(data.staged_candidates[0].candidate_id);
-      setSavedReceipt(null);
+    try {
+      const data = await extractTransaction({
+        merchantId: MERCHANT_ID,
+        businessName: session?.business_name,
+        demoText: rawText,
+      });
+      const firstCand = data?.staged_candidates?.[0];
+      const firstTxn = data?.extraction?.transactions?.[0];
+      if (firstCand?.candidate_id) {
+        setSelectedCandidateId(firstCand.candidate_id);
+        setSavedReceipt(null);
+        const reply = firstTxn?.clarification_question || `${t.review.statusDraft}: ${firstCand.posting_status}`;
+        live.appendAgentMessage?.(reply);
+      } else if (firstTxn?.clarification_question) {
+        live.appendAgentMessage?.(firstTxn.clarification_question);
+      } else {
+        live.appendAgentMessage?.(t.voice.welcomeHint);
+      }
+      await fetchDashboardData();
+    } catch (err) {
+      const message = err.message || t.voice.errors.disconnected;
+      live.appendAgentMessage?.(message);
+      throw err;
     }
-    await fetchDashboardData();
   };
 
   if (loading || (!onboarding && !startupError)) {
@@ -432,7 +447,7 @@ export default function App() {
   ).length;
 
   return (
-    <div className="min-h-screen bg-canvas text-ink flex flex-col font-sans" lang={activeLanguage}>
+    <div className="min-h-screen lg:h-dvh lg:overflow-hidden bg-canvas text-ink flex flex-col font-sans" lang={activeLanguage}>
       <Header
         session={session}
         activeTab={activeTab}
@@ -450,82 +465,99 @@ export default function App() {
         onClose={() => setActionMessage(null)}
       />
 
-      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 sm:py-6">
-        {activeTab === 'voice' && (
-          <VoiceWorkspace
-            live={live}
-            summary={summary}
-            candidates={candidates}
-            selectedCandidateId={selectedCandidateId}
-            onSelectCandidate={setSelectedCandidateId}
-            validationByCandidate={validationByCandidate}
-            savedReceipt={savedReceipt}
-            onClearSavedReceipt={() => setSavedReceipt(null)}
-            onApproveException={handleApproveException}
-            onConfirmSale={handleConfirmSale}
-            onCancelDraft={handleCancelDraft}
-            onClarifyCandidate={handleClarifyCandidate}
-            onReviewCandidate={handleReviewCandidate}
-            onFallbackTextSubmit={handleFallbackTextSubmit}
-            language={activeLanguage}
-            t={t}
-          />
-        )}
+      <main className="flex-1 lg:min-h-0 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-3 flex flex-col">
+        <div
+          key={activeTab}
+          className={`ss-page-transition lg:flex-1 lg:min-h-0 ${
+            activeTab === 'voice' ? 'lg:flex lg:flex-col' : 'lg:overflow-y-auto pr-0.5'
+          }`}
+        >
+          {activeTab === 'voice' && (
+            <VoiceWorkspace
+              live={live}
+              inventory={inventory}
+              candidates={candidates}
+              selectedCandidateId={selectedCandidateId}
+              onSelectCandidate={setSelectedCandidateId}
+              validationByCandidate={validationByCandidate}
+              savedReceipt={savedReceipt}
+              onClearSavedReceipt={() => setSavedReceipt(null)}
+              onApproveException={handleApproveException}
+              onConfirmSale={handleConfirmSale}
+              onCancelDraft={handleCancelDraft}
+              onClarifyCandidate={handleClarifyCandidate}
+              onReviewCandidate={handleReviewCandidate}
+              onFallbackTextSubmit={handleFallbackTextSubmit}
+              language={activeLanguage}
+              t={t}
+            />
+          )}
 
-        {activeTab === 'activity' && (
-          <TransactionsTab
-            transactions={transactions}
-            candidates={candidates}
-            parties={parties}
-            onOpenVoiceReview={() => setActiveTab('voice')}
-            onStageReversal={stageReversal}
-            onConfirmReversal={async (cid, rev, reqId) => {
-              const res = await confirmReversal(cid, rev, reqId);
-              setActionMessage({
-                type: 'success',
-                text: `${t.activity.statusReversed} (${res.transaction_id})`,
-              });
-              await fetchDashboardData();
-            }}
-            onCancelReversal={cancelReversal}
-            language={activeLanguage}
-            t={t}
-          />
-        )}
+          {activeTab === 'telemetry' && (
+            <TelemetryTab
+              live={live}
+              summary={summary}
+              pendingCount={pendingCount}
+              language={activeLanguage}
+              t={t}
+            />
+          )}
 
-        {activeTab === 'inventory' && (
-          <InventoryTab
-            inventory={inventory}
-            onOpenVoice={() => setActiveTab('voice')}
-            language={activeLanguage}
-            t={t}
-          />
-        )}
+          {activeTab === 'activity' && (
+            <TransactionsTab
+              transactions={transactions}
+              candidates={candidates}
+              parties={parties}
+              onOpenVoiceReview={() => setActiveTab('voice')}
+              onStageReversal={stageReversal}
+              onConfirmReversal={async (cid, rev, reqId) => {
+                const res = await confirmReversal(cid, rev, reqId);
+                setActionMessage({
+                  type: 'success',
+                  text: `${t.activity.statusReversed} (${res.transaction_id})`,
+                });
+                await fetchDashboardData();
+              }}
+              onCancelReversal={cancelReversal}
+              language={activeLanguage}
+              t={t}
+            />
+          )}
 
-        {activeTab === 'extract' && (
-          <ExtractorTab
-            session={session}
-            merchantId={MERCHANT_ID}
-            onExtractionSuccess={() => fetchDashboardData()}
-            onOpenVoiceReview={(candId) => {
-              setSelectedCandidateId(candId);
-              setSavedReceipt(null);
-              setActiveTab('voice');
-            }}
-            language={activeLanguage}
-            t={t}
-          />
-        )}
+          {activeTab === 'inventory' && (
+            <InventoryTab
+              inventory={inventory}
+              onOpenVoice={() => setActiveTab('voice')}
+              language={activeLanguage}
+              t={t}
+            />
+          )}
 
-        {activeTab === 'account' && (
-          <AccountSettingsView
-            session={session}
-            onSaveProfile={handleSaveProfile}
-            onSavePreferences={handleSavePreferences}
-            onLogout={handleLogout}
-            t={t}
-          />
-        )}
+          {activeTab === 'extract' && (
+            <ExtractorTab
+              session={session}
+              merchantId={MERCHANT_ID}
+              onExtractionSuccess={() => fetchDashboardData()}
+              onOpenVoiceReview={(candId) => {
+                setSelectedCandidateId(candId);
+                setSavedReceipt(null);
+                setActiveTab('voice');
+              }}
+              language={activeLanguage}
+              t={t}
+            />
+          )}
+
+          {activeTab === 'account' && (
+            <AccountSettingsView
+              session={session}
+              onSaveProfile={handleSaveProfile}
+              onSavePreferences={handleSavePreferences}
+              onLogout={handleLogout}
+              t={t}
+            />
+          )}
+        </div>
       </main>
 
       <Footer t={t} />

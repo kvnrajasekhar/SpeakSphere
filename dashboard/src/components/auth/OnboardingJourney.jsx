@@ -123,7 +123,7 @@ export default function OnboardingJourney({
         </div>
       </header>
 
-      <div className="flex-1 w-full max-w-[600px] mx-auto px-4 sm:px-6 py-8 sm:py-14 flex flex-col justify-center">
+      <div key={step} className="flex-1 w-full max-w-[600px] mx-auto px-4 sm:px-6 py-8 sm:py-14 flex flex-col justify-center ss-page-transition">
         <div className="mb-6 space-y-2">
           <div className="flex items-center justify-between text-sm font-medium text-inkSecondary">
             <span>{copy.progress}</span>
