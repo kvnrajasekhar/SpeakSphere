@@ -22,7 +22,15 @@ def load_env():
                         os.environ.setdefault(k.strip(), v.strip().strip("\"'"))
             break
 
-def get_genai_client(api_version: str = "v1beta") -> genai.Client:
-    """Return an authenticated Gemini Client."""
+def get_genai_client(api_version: str | None = None) -> genai.Client:
+    """Return an authenticated Gemini Client (Vertex AI when GOOGLE_GENAI_USE_VERTEXAI=true)."""
     load_env()
-    return genai.Client(http_options={"api_version": api_version})
+    if os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "").lower() == "true":
+        from config import settings
+        project = os.getenv("GOOGLE_CLOUD_PROJECT") or settings.GCP_PROJECT_ID
+        location = os.getenv("GOOGLE_CLOUD_LOCATION") or settings.GCP_REGION
+        kwargs: dict = {"vertexai": True, "project": project, "location": location}
+        if api_version:
+            kwargs["http_options"] = {"api_version": api_version}
+        return genai.Client(**kwargs)
+    return genai.Client(http_options={"api_version": api_version or "v1beta"})
