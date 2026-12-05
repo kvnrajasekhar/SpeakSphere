@@ -206,14 +206,18 @@ def clarify_candidate(candidate_id: str, reply: ClarificationReply,
               f"Use Latin transcription for party names and English product names for catalog lookup. "
               f"Only derive amounts from stated facts. Leave missing prices and payments null. "
               f"Current facts: {facts}\nMerchant reply: {reply.answer}")
-    candidates = InterpreterService().interpret(raw_text=prompt).transactions
+    try:
+        candidates = InterpreterService().interpret(raw_text=prompt).transactions
+    except Exception as exc:
+        raise unavailable(logger, "dashboard.candidate_clarify", exc,
+                          "Unable to process reply right now. Please try again.") from None
     if len(candidates) != 1 or candidates[0].transaction_type != current.transaction_type:
         raise HTTPException(422, "Reply must clarify this transaction.")
     corrected = BusinessValidator.validate_candidate(candidates[0])
     try:
         result = ledger.review_candidate(merchant_id, candidate_id, reviewed_by=merchant_id,
             corrected_candidate=corrected, review_note=reply.answer, expected_snapshot_sha256=reply.revision)
-    except ledger.LedgerError as exc:
+    except (ledger.LedgerError, ValueError) as exc:
         raise HTTPException(409, "Candidate unavailable or details inconsistent. Refresh and check the amounts.") from exc
     return {"candidate_id": result.candidate_id, "posting_status": result.posting_status,
             "question": corrected.clarification_question}
