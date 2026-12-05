@@ -442,7 +442,7 @@ def _plan_from_snapshot(snap: TransactionCandidate, today_ist: date) -> _Plan:
         kind, intent = "sale", TransactionIntent.SALE_INVOICE
     elif t == TransactionType.PAYMENT_RECEIVED:
         kind, intent = "payment_received", TransactionIntent.UDHAAR_COLLECTION
-    elif t == TransactionType.STOCK_ADDED:
+    elif t in (TransactionType.STOCK_ADDED, TransactionType.STOCK_ADJUSTMENT):
         kind, intent = "stock_added", TransactionIntent.PRODUCTION_LOG
     else:
         raise _Hold(f"Transaction type '{t.value}' is not supported by the ledger MVP; manual review required")

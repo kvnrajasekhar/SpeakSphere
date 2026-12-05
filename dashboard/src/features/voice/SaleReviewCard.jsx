@@ -11,8 +11,11 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import Badge from '../../components/common/Badge';
+import InventoryAdjustmentCard, { ReferenceDetails } from './InventoryAdjustmentCard';
 import { fetchInvoicePdfBlob } from '../../api/dashboardApi';
 import { formatInr, formatTemplate } from '../../i18n/translations';
+
+const INVENTORY_TYPES = new Set(['stock_added', 'stock_adjustment']);
 
 function normalizeCandidate(cand) {
   if (!cand) return null;
@@ -35,6 +38,8 @@ export default function SaleReviewCard({
   validationByCandidate = {},
   savedReceipt,
   onClearSavedReceipt,
+  conversationId,
+  requestId,
   onApproveException,
   onConfirmSale,
   onCancelDraft,
@@ -131,6 +136,28 @@ export default function SaleReviewCard({
     }
   };
 
+  const isInventoryActive = active && INVENTORY_TYPES.has(active.snapshot?.transaction_type);
+  const isInventorySaved = !active && savedReceipt?.isInventory;
+
+  if (isInventoryActive || isInventorySaved) {
+    return (
+      <InventoryAdjustmentCard
+        active={isInventoryActive ? active : null}
+        pending={pending}
+        selectedCandidateId={selectedCandidateId}
+        onSelectCandidate={onSelectCandidate}
+        savedReceipt={isInventorySaved ? savedReceipt : null}
+        onClearSavedReceipt={onClearSavedReceipt}
+        conversationId={conversationId}
+        requestId={requestId}
+        onConfirm={onConfirmSale}
+        onCancel={onCancelDraft}
+        onClarify={onClarifyCandidate}
+        t={t}
+      />
+    );
+  }
+
   if (!active && savedReceipt) {
     return (
       <section
@@ -197,6 +224,15 @@ export default function SaleReviewCard({
           {pdfNotice && <p className="text-sm text-inkSecondary">{pdfNotice}</p>}
         </div>
 
+        <ReferenceDetails
+          conversationId={conversationId}
+          candidateId={savedReceipt.candidateId}
+          revision={savedReceipt.revision}
+          requestId={savedReceipt.requestId || requestId}
+          transactionId={savedReceipt.transactionId}
+          invoiceNumber={savedReceipt.invoiceNumber}
+        />
+
         <button
           type="button"
           onClick={onClearSavedReceipt}
@@ -221,14 +257,19 @@ export default function SaleReviewCard({
     );
   }
 
+  const isTerminal = active.postingStatus === 'POSTED' || active.postingStatus === 'CANCELLED';
   const validationInfo = validationByCandidate[active.candidateId];
+  const isApprovedForRevision =
+    validationInfo?.status === 'OWNER_APPROVED' &&
+    (!validationInfo?.revision || validationInfo.revision === active.revision);
   const requiresOwnerApproval =
-    validationInfo?.status === 'REQUIRES_OWNER_APPROVAL' ||
-    active.validationStatus === 'REQUIRES_OWNER_APPROVAL';
+    !isApprovedForRevision &&
+    (validationInfo?.status === 'REQUIRES_OWNER_APPROVAL' ||
+      active.validationStatus === 'REQUIRES_OWNER_APPROVAL');
   const needsReview =
     active.postingStatus === 'NEEDS_REVIEW' || active.validationStatus === 'NEEDS_REVIEW';
   const canConfirm =
-    active.postingStatus === 'PENDING_CONFIRMATION' && !requiresOwnerApproval;
+    !isTerminal && active.postingStatus === 'PENDING_CONFIRMATION' && !requiresOwnerApproval;
 
   const statusBadge = requiresOwnerApproval
     ? { variant: 'amber', label: t.review.statusApprovalRequired }
@@ -460,15 +501,24 @@ export default function SaleReviewCard({
               )}
             </div>
           </div>
-          {validationInfo?.policy_digest && (
+          {validationInfo?.policy_digest && !isTerminal && !isApprovedForRevision && (
             <button
               type="button"
-              disabled={approving}
+              disabled={approving || isTerminal}
               onClick={handleApprove}
               className="min-h-[44px] px-4 py-2 rounded-lg bg-[#92400E] hover:bg-[#78350F] text-white font-semibold disabled:opacity-50"
             >
               {approving ? t.review.approving : t.review.approveException}
             </button>
+          )}
+        </div>
+      )}
+
+      {isApprovedForRevision && (
+        <div className="bg-[#ECFDF5] border border-[#A7F3D0] text-[#065F46] rounded-lg px-3.5 py-2.5 text-xs font-medium flex items-center justify-between gap-2">
+          <span>Owner exception approved</span>
+          {active.revision && (
+            <span className="font-mono">rev {String(active.revision).slice(0, 8)}</span>
           )}
         </div>
       )}
@@ -592,11 +642,18 @@ export default function SaleReviewCard({
         </div>
       )}
 
+      <ReferenceDetails
+        conversationId={conversationId}
+        candidateId={active.candidateId}
+        revision={active.revision}
+        requestId={requestId}
+      />
+
       {/* Final Confirmation Gate */}
       <div className="pt-3 border-t border-stoneBorder flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
         <button
           type="button"
-          disabled={cancelling || confirming}
+          disabled={cancelling || confirming || isTerminal}
           onClick={handleCancel}
           className="min-h-[48px] px-4 py-2.5 rounded-xl border border-stoneBorder bg-surface hover:bg-surfaceHover text-ink text-base font-medium disabled:opacity-50"
         >

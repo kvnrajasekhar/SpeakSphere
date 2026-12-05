@@ -43,7 +43,7 @@ def resolve_item(conn, merchant_id, item, kind, *, create=False):
     if len(matches) > 1:
         raise rules._Hold('AMBIGUOUS_VARIANT: multiple products match')
     if not matches:
-        if not item.unit or kind not in ('sale', 'stock_added'):
+        if not item.unit or kind not in ('sale', 'stock_added', 'stock_adjustment'):
             raise rules._Hold('Unknown product requires a name and explicit unit')
         product_id = uuid5(NAMESPACE_URL, f'speaksphere:product:{merchant_id}:{rules._norm(item.item_name)}')
         variant_id = uuid5(NAMESPACE_URL, f'speaksphere:variant:{product_id}:DEFAULT')
@@ -71,7 +71,7 @@ def resolve_item(conn, merchant_id, item, kind, *, create=False):
 def bind_catalog(conn, merchant_id, candidate):
     """Bind variant and list/billed price into the reviewed snapshot, without catalog writes."""
     candidate = candidate.model_copy(deep=True)
-    if candidate.transaction_type.value not in ('sale', 'stock_added'):
+    if candidate.transaction_type.value not in ('sale', 'stock_added', 'stock_adjustment'):
         return candidate
     added_discount = Decimal(0)
     for item in candidate.items:

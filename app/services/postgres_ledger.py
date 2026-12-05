@@ -394,6 +394,8 @@ def _confirm_and_commit(
             raise rules.IdempotencyConflictError(
                 "Confirmation event already belongs to another candidate"
             )
+        if expected_snapshot_sha256 is not None and expected_snapshot_sha256 != candidate["snapshot_sha256"]:
+            raise rules.StaleConfirmationError("Candidate revision changed")
         existing = conn.execute(
             "SELECT * FROM transactions WHERE merchant_id=%s AND candidate_id=%s",
             (merchant_id, candidate_id),
@@ -405,8 +407,6 @@ def _confirm_and_commit(
             or candidate["expires_at"] <= now
         ):
             raise rules.HeldForReviewError(["Candidate is expired or requires review"])
-        if expected_snapshot_sha256 != candidate["snapshot_sha256"]:
-            raise rules.StaleConfirmationError("Candidate revision changed")
         snap, posting = _assessed(candidate["extracted_snapshot"], merchant)
         if snap.currency != merchant["currency"]:
             raise rules.HeldForReviewError(

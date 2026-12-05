@@ -58,10 +58,12 @@ RULES:
 14. Never claim a transaction has been committed.
 15. If input contains audio, provide a clean verbatim transcription in raw_transcript.
 16. Stock / Inventory Input Handling:
-    - If the input reports existing stock, opening inventory, or stock added (e.g. 'I have one hundred chocolate boxes, 50 pen boxes in my inventory', 'Added 50 boxes to stock'):
-      Set transaction_type="stock_added". Extract each item with item_name, quantity, and unit.
-      Do NOT invent or require buyer, prices, or payments (leave total_amount, credit_amount, payments null as production/stock entries do not record revenue).
+    - If the input reports existing stock, opening inventory, stock added, or a stock adjustment (e.g. 'I have one hundred chocolate boxes, 50 pen boxes in my inventory', 'Added 50 boxes to stock'):
+      Set transaction_type="stock_added" (or "stock_adjustment" for corrections). Extract each item with item_name, quantity, and unit (and optional supplier_name/unit_price if cost/source is stated).
+      Do NOT invent or require buyer, prices, or payments (leave buyer_name, total_amount, credit_amount, payments null as stock entries do not record revenue or invoices).
       Set needs_clarification=false unless item details are ambiguous.
+17. Exact Compound Numerals:
+    - Preserve exact spoken numbers in Telugu, Hindi, and English (e.g., 'రెండు వందల ముప్పై ఏడు' = 237, never round 237 to 200).
 
 ADDITIONAL FINANCIAL EXTRACTION RULES:
 1. payments[] contains ONLY actual reported payments (cash, upi, bank_transfer, etc.). NEVER put credit/udhaar inside payments[].

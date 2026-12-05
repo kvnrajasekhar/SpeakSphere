@@ -1,15 +1,59 @@
-import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Mic, Package, Search } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Mic, Package, Plus, Search } from 'lucide-react';
 import Badge from '../../components/common/Badge';
 import { formatInr, formatTemplate } from '../../i18n/translations';
 
 export default function InventoryTab({
   inventory = [],
   onOpenVoice,
+  onAdjustInventory,
   language = 'en',
   t,
 }) {
   const [query, setQuery] = useState('');
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [itemName, setItemName] = useState('');
+  const [quantity, setQuantity] = useState('');
+  const [unit, setUnit] = useState('pieces');
+  const [variantLabel, setVariantLabel] = useState('');
+  const [unitCost, setUnitCost] = useState('');
+  const [source, setSource] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState('');
+  const requestIdRef = useRef('');
+
+  const handleManualSubmit = async (e) => {
+    e.preventDefault();
+    if (submitting || !onAdjustInventory) return;
+    setFormError('');
+    if (!requestIdRef.current) {
+      requestIdRef.current = `manual-${crypto.randomUUID()}`;
+    }
+    setSubmitting(true);
+    try {
+      await onAdjustInventory({
+        item_name: itemName.trim(),
+        quantity: Number(quantity),
+        unit: unit.trim() || 'pieces',
+        variant_label: variantLabel.trim() || undefined,
+        unit_cost: unitCost !== '' ? Number(unitCost) : undefined,
+        source: source.trim() || undefined,
+        adjustment_type: 'stock_added',
+        request_id: requestIdRef.current,
+      });
+      requestIdRef.current = '';
+      setItemName('');
+      setQuantity('');
+      setVariantLabel('');
+      setUnitCost('');
+      setSource('');
+      setShowAddForm(false);
+    } catch (err) {
+      setFormError(err.message || 'Unable to update inventory.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -33,21 +77,134 @@ export default function InventoryTab({
           </p>
         </div>
 
-        <div className="relative w-full sm:w-72">
-          <Search
-            className="w-4 h-4 text-inkSecondary absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t.inventory.searchPlaceholder}
-            aria-label={t.inventory.searchPlaceholder}
-            className="w-full min-h-[44px] bg-surface border border-stoneBorder-strong rounded-lg pl-9 pr-3 py-2 text-base text-ink"
-          />
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+          <div className="relative flex-1 sm:w-72">
+            <Search
+              className="w-4 h-4 text-inkSecondary absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={t.inventory.searchPlaceholder}
+              aria-label={t.inventory.searchPlaceholder}
+              className="w-full min-h-[44px] bg-surface border border-stoneBorder-strong rounded-lg pl-9 pr-3 py-2 text-base text-ink"
+            />
+          </div>
+          {onAdjustInventory && (
+            <button
+              type="button"
+              onClick={() => setShowAddForm((prev) => !prev)}
+              className="min-h-[44px] px-4 py-2 rounded-lg bg-tealBrand hover:bg-tealBrand-hover text-white text-sm font-semibold inline-flex items-center gap-1.5 shrink-0"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              <span>Add / Update stock</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {showAddForm && (
+        <form
+          onSubmit={handleManualSubmit}
+          className="bg-surface border border-stoneBorder rounded-xl p-4 space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base font-semibold text-ink">Manual inventory adjustment</h2>
+            <button
+              type="button"
+              onClick={() => setShowAddForm(false)}
+              className="text-sm text-inkSecondary hover:text-ink"
+            >
+              Cancel
+            </button>
+          </div>
+          {formError && (
+            <p role="alert" className="text-sm text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] rounded-lg px-3 py-2">
+              {formError}
+            </p>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <label className="block text-sm font-medium text-ink">
+              Item name
+              <input
+                type="text"
+                required
+                value={itemName}
+                onChange={(e) => setItemName(e.target.value)}
+                placeholder="e.g. Rice bags"
+                className="mt-1 w-full min-h-[44px] bg-surface border border-stoneBorder-strong rounded-lg px-3 py-2 text-base text-ink"
+              />
+            </label>
+            <label className="block text-sm font-medium text-ink">
+              Quantity to add
+              <input
+                type="number"
+                step="any"
+                min="0.01"
+                required
+                value={quantity}
+                onChange={(e) => setQuantity(e.target.value)}
+                placeholder="e.g. 50"
+                className="mt-1 w-full min-h-[44px] bg-surface border border-stoneBorder-strong rounded-lg px-3 py-2 text-base text-ink tabular-nums"
+              />
+            </label>
+            <label className="block text-sm font-medium text-ink">
+              Unit
+              <input
+                type="text"
+                required
+                value={unit}
+                onChange={(e) => setUnit(e.target.value)}
+                placeholder="pieces, kg, bags"
+                className="mt-1 w-full min-h-[44px] bg-surface border border-stoneBorder-strong rounded-lg px-3 py-2 text-base text-ink"
+              />
+            </label>
+            <label className="block text-sm font-medium text-ink">
+              Variant (optional)
+              <input
+                type="text"
+                value={variantLabel}
+                onChange={(e) => setVariantLabel(e.target.value)}
+                placeholder="e.g. 25kg"
+                className="mt-1 w-full min-h-[44px] bg-surface border border-stoneBorder-strong rounded-lg px-3 py-2 text-base text-ink"
+              />
+            </label>
+            <label className="block text-sm font-medium text-ink">
+              Cost per unit (optional)
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={unitCost}
+                onChange={(e) => setUnitCost(e.target.value)}
+                placeholder="₹"
+                className="mt-1 w-full min-h-[44px] bg-surface border border-stoneBorder-strong rounded-lg px-3 py-2 text-base text-ink tabular-nums"
+              />
+            </label>
+            <label className="block text-sm font-medium text-ink">
+              Source / supplier (optional)
+              <input
+                type="text"
+                value={source}
+                onChange={(e) => setSource(e.target.value)}
+                placeholder="e.g. Wholesale market"
+                className="mt-1 w-full min-h-[44px] bg-surface border border-stoneBorder-strong rounded-lg px-3 py-2 text-base text-ink"
+              />
+            </label>
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={submitting}
+              className="min-h-[44px] px-5 py-2 rounded-lg bg-tealBrand hover:bg-tealBrand-hover text-white text-sm font-semibold disabled:opacity-50"
+            >
+              {submitting ? 'Updating…' : 'Add to inventory'}
+            </button>
+          </div>
+        </form>
+      )}
 
       {filtered.length === 0 ? (
         <div className="bg-surface border border-stoneBorder rounded-xl p-8 text-center space-y-4">

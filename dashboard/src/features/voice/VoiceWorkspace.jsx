@@ -27,6 +27,7 @@ export default function VoiceWorkspace({
   validationByCandidate,
   savedReceipt,
   onClearSavedReceipt,
+  getRequestId,
   onApproveException,
   onConfirmSale,
   onCancelDraft,
@@ -433,6 +434,15 @@ export default function VoiceWorkspace({
               validationByCandidate={validationByCandidate}
               savedReceipt={savedReceipt}
               onClearSavedReceipt={onClearSavedReceipt}
+              conversationId={live.conversationId}
+              requestId={
+                activeCandidate
+                  ? getRequestId?.(
+                      activeCandidate.candidate_id,
+                      activeCandidate.revision || activeCandidate.snapshot_sha256
+                    )
+                  : undefined
+              }
               onApproveException={onApproveException}
               onConfirmSale={onConfirmSale}
               onCancelDraft={onCancelDraft}

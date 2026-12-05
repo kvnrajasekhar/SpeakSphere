@@ -12,6 +12,7 @@ import {
   updatePreferences,
 } from './api/authApi';
 import {
+  adjustInventory,
   cancelCandidate,
   clarifyCandidate,
   confirmCandidate,
@@ -314,14 +315,31 @@ export default function App() {
       }
 
       const txnId = result.transaction_id || result.txn_id;
+      const isInventory = ['stock_added', 'stock_adjustment'].includes(
+        candidate.snapshot?.transaction_type
+      ) || result.intent === 'PRODUCTION_LOG';
+      setCandidates((prev) =>
+        prev.map((c) =>
+          c.candidate_id === candidate.candidateId
+            ? { ...c, posting_status: 'POSTED' }
+            : c
+        )
+      );
       setSavedReceipt({
+        candidateId: candidate.candidateId,
+        revision: candidate.revision,
+        requestId,
         transactionId: txnId,
-        totalAmount: candidate.snapshot?.total_amount ?? null,
+        isInventory,
+        itemSummary: (candidate.snapshot?.items || [])
+          .map((it) => `${it.quantity} ${it.unit || ''} ${it.item_name}`.trim())
+          .join(', '),
+        totalAmount: isInventory ? null : candidate.snapshot?.total_amount ?? null,
         partyName: candidate.snapshot?.buyer_name || candidate.snapshot?.party_name || '',
       });
       setActionMessage({
         type: 'success',
-        text: t.review.statusSaved,
+        text: isInventory ? 'Inventory updated' : t.review.statusSaved,
       });
       await fetchDashboardData();
     } catch (e) {
@@ -491,6 +509,7 @@ export default function App() {
               validationByCandidate={validationByCandidate}
               savedReceipt={savedReceipt}
               onClearSavedReceipt={() => setSavedReceipt(null)}
+              getRequestId={getStableRequestId}
               onApproveException={handleApproveException}
               onConfirmSale={handleConfirmSale}
               onCancelDraft={handleCancelDraft}
@@ -517,7 +536,15 @@ export default function App() {
               transactions={transactions}
               candidates={candidates}
               parties={parties}
-              onOpenVoiceReview={() => setActiveTab('voice')}
+              validationByCandidate={validationByCandidate}
+              onApproveException={handleApproveException}
+              onOpenVoiceReview={(candId) => {
+                if (candId) {
+                  setSelectedCandidateId(candId);
+                  setSavedReceipt(null);
+                }
+                setActiveTab('voice');
+              }}
               onStageReversal={stageReversal}
               onConfirmReversal={async (cid, rev, reqId) => {
                 const res = await confirmReversal(cid, rev, reqId);
@@ -537,6 +564,11 @@ export default function App() {
             <InventoryTab
               inventory={inventory}
               onOpenVoice={() => setActiveTab('voice')}
+              onAdjustInventory={async (payload) => {
+                await adjustInventory(payload);
+                setActionMessage({ type: 'success', text: 'Inventory updated' });
+                await fetchDashboardData();
+              }}
               language={activeLanguage}
               t={t}
             />

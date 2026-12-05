@@ -4,6 +4,7 @@ import {
   RotateCcw,
   Search,
   Share2,
+  ShieldAlert,
 } from 'lucide-react';
 import Badge from '../../components/common/Badge';
 import CounterpartyUdhaar from '../overview/CounterpartyUdhaar';
@@ -14,6 +15,8 @@ export default function TransactionsTab({
   transactions = [],
   candidates = [],
   parties = [],
+  validationByCandidate = {},
+  onApproveException,
   onOpenVoiceReview,
   onStageReversal,
   onConfirmReversal,
@@ -22,6 +25,8 @@ export default function TransactionsTab({
   t,
 }) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [showInventoryEntries, setShowInventoryEntries] = useState(false);
+  const [approvingId, setApprovingId] = useState('');
   const [busyTxnId, setBusyTxnId] = useState('');
   const [stagedUndo, setStagedUndo] = useState(null); // { txnId, candidateId, revision, requestId, candidate }
   const [undoError, setUndoError] = useState('');
@@ -31,15 +36,28 @@ export default function TransactionsTab({
     (c) => c.posting_status !== 'POSTED' && c.posting_status !== 'CANCELLED'
   );
 
+  const approvalRequiredDrafts = pendingDrafts.filter((c) => {
+    const val = validationByCandidate[c.candidate_id];
+    const snap = c.extracted_snapshot || c.candidate || {};
+    const status = val?.status || c.validation_status || snap.validation_status;
+    return status === 'REQUIRES_OWNER_APPROVAL' || c.posting_status === 'NEEDS_REVIEW';
+  });
+  const otherPendingDrafts = pendingDrafts.filter(
+    (c) => !approvalRequiredDrafts.some((a) => a.candidate_id === c.candidate_id)
+  );
+
   const filtered = useMemo(() => {
+    const base = showInventoryEntries
+      ? transactions
+      : transactions.filter((txn) => txn.intent !== 'PRODUCTION_LOG' && txn.intent !== 'OPENING_BALANCE');
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return transactions;
-    return transactions.filter((txn) =>
+    if (!q) return base;
+    return base.filter((txn) =>
       [txn.txn_id, txn.party_id, txn.party_name, txn.intent, txn.business_date]
         .filter(Boolean)
         .some((field) => String(field).toLowerCase().includes(q))
     );
-  }, [transactions, searchQuery]);
+  }, [transactions, searchQuery, showInventoryEntries]);
 
   const handleDownloadPdf = async (txnId) => {
     setBusyTxnId(txnId);
@@ -159,22 +177,105 @@ export default function TransactionsTab({
           </div>
         </div>
 
+        {/* Pinned Approval-Required & Needs-Review Cards */}
+        {approvalRequiredDrafts.length > 0 && (
+          <div className="space-y-2.5">
+            {approvalRequiredDrafts.map((cand) => {
+              const snap = cand.extracted_snapshot || cand.candidate || {};
+              const val = validationByCandidate[cand.candidate_id];
+              const rev = cand.revision || cand.snapshot_sha256;
+              const isOwnerApproval =
+                (val?.status || cand.validation_status || snap.validation_status) ===
+                'REQUIRES_OWNER_APPROVAL';
+              const actionText = isOwnerApproval
+                ? val?.reasons?.join('; ') || 'Approve policy exception to allow posting'
+                : snap.clarification_question || 'Review or clarify missing details';
+              const canApproveDirect = Boolean(
+                isOwnerApproval && val?.policy_digest && onApproveException && rev
+              );
+
+              return (
+                <div
+                  key={cand.candidate_id}
+                  className="bg-[#FFFBEB] border-2 border-[#F59E0B] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="amber">
+                        <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>
+                          {isOwnerApproval ? 'Owner approval required' : t.review.statusNeedsReview}
+                        </span>
+                      </Badge>
+                      <span className="text-sm font-semibold text-ink truncate">
+                        {snap.buyer_name ||
+                          snap.party_name ||
+                          snap.items?.[0]?.item_name ||
+                          t.review.walkIn}
+                      </span>
+                    </div>
+                    <p className="text-sm text-[#92400E]">{actionText}</p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {canApproveDirect && (
+                      <button
+                        type="button"
+                        disabled={approvingId === cand.candidate_id}
+                        onClick={async () => {
+                          setApprovingId(cand.candidate_id);
+                          try {
+                            await onApproveException(cand.candidate_id, rev, val.policy_digest);
+                          } finally {
+                            setApprovingId('');
+                          }
+                        }}
+                        className="min-h-[44px] px-4 py-2 rounded-lg bg-[#92400E] hover:bg-[#78350F] text-white text-sm font-semibold disabled:opacity-50"
+                      >
+                        {approvingId === cand.candidate_id ? t.review.approving : t.review.approveException}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenVoiceReview(cand.candidate_id)}
+                      className="min-h-[44px] px-4 py-2 rounded-lg bg-tealBrand hover:bg-tealBrand-hover text-white text-sm font-semibold"
+                    >
+                      {t.voice.openReview}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         {/* Distinct Drafts vs Saved Sales Banner */}
-        {pendingDrafts.length > 0 && (
+        {otherPendingDrafts.length > 0 && (
           <div className="bg-tealBrand-tint border border-[#B9D8D4] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="text-sm font-medium text-ink">
               {t.activity.pendingSection}:{' '}
-              <span className="font-semibold tabular-nums">{pendingDrafts.length}</span>
+              <span className="font-semibold tabular-nums">{otherPendingDrafts.length}</span>
             </div>
             <button
               type="button"
-              onClick={onOpenVoiceReview}
+              onClick={() => onOpenVoiceReview()}
               className="min-h-[44px] px-4 py-2 rounded-lg bg-tealBrand hover:bg-tealBrand-hover text-white text-sm font-semibold shrink-0"
             >
               {t.voice.openReview}
             </button>
           </div>
         )}
+
+        <div className="flex items-center justify-end">
+          <label className="inline-flex items-center gap-2 text-xs text-inkSecondary cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={showInventoryEntries}
+              onChange={(e) => setShowInventoryEntries(e.target.checked)}
+              className="rounded border-stoneBorder-strong text-tealBrand"
+            />
+            <span>Include inventory updates</span>
+          </label>
+        </div>
 
         {pdfMessage && (
           <p role="status" className="text-sm text-[#92400E] bg-[#FEF3C7] border border-[#FCD34D] rounded-lg px-4 py-2.5">

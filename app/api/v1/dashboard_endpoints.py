@@ -7,7 +7,8 @@ without duplicating any ledger logic.
 
 from decimal import Decimal
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
+import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
@@ -165,7 +166,7 @@ def cancel_dashboard_candidate(payload: ActionCandidateRequest,
                                identity: SessionIdentity = Depends(dashboard_identity)):
     return _action(payload, identity, "cancel")
 
-from app.schemas.transaction import TransactionCandidate
+from app.schemas.transaction import LineItem, TransactionCandidate, TransactionType
 from app.services.confirmation import get_confirmation_service
 from fastapi.responses import FileResponse, RedirectResponse
 from pathlib import Path
@@ -184,6 +185,57 @@ class ClarificationReply(BaseModel):
     revision: str = Field(min_length=1)
 
 
+class ManualInventoryAdjustmentRequest(BaseModel):
+    item_name: str = Field(min_length=1, max_length=150)
+    quantity: float = Field(gt=0, allow_inf_nan=False)
+    unit: str = Field(min_length=1, max_length=32)
+    variant_label: Optional[str] = Field(default=None, max_length=150)
+    unit_cost: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    source: Optional[str] = Field(default=None, max_length=120)
+    adjustment_type: Literal["stock_added", "stock_adjustment"] = "stock_added"
+    request_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
+
+
+@router.post("/inventory/adjust", summary="Manually Add or Adjust Inventory Stock")
+def adjust_dashboard_inventory(
+    payload: ManualInventoryAdjustmentRequest,
+    identity: SessionIdentity = Depends(dashboard_identity),
+):
+    """Stage and commit a manual inventory restock/adjustment without creating an invoice."""
+    merchant = AuthenticatedMerchant(identity.merchant_id)
+    req_id = payload.request_id or f"manual-inv:{uuid4().hex}"
+    candidate = TransactionCandidate(
+        schema_version="1.1",
+        transaction_type=TransactionType(payload.adjustment_type),
+        supplier_name=payload.source.strip() if payload.source and payload.source.strip() else None,
+        items=[
+            LineItem(
+                item_name=payload.item_name.strip(),
+                variant_label=payload.variant_label.strip() if payload.variant_label and payload.variant_label.strip() else None,
+                quantity=payload.quantity,
+                unit=payload.unit.strip(),
+                unit_price=payload.unit_cost,
+            )
+        ],
+        validation_status="ACCEPTED",
+    )
+    try:
+        svc = get_confirmation_service()
+        staged = svc.stage(merchant, req_id, 0, candidate)
+        result = svc.handle_confirmation(
+            merchant,
+            staged.candidate_id,
+            "confirm",
+            f"manual-confirm:{req_id}",
+            expected_revision=staged.revision,
+        )
+        return _to_json_compatible(result)
+    except ConfirmationError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except Exception as exc:
+        raise unavailable(logger, "dashboard.inventory_adjust", exc, "Inventory adjustment failed") from None
+
+
 @router.post("/candidates/{candidate_id}/clarify")
 def clarify_candidate(candidate_id: str, reply: ClarificationReply,
                       identity: SessionIdentity = Depends(dashboard_identity)):
@@ -193,12 +245,16 @@ def clarify_candidate(candidate_id: str, reply: ClarificationReply,
     merchant_id = identity.merchant_id
     try:
         document = ledger.get_candidate_record(merchant_id, candidate_id)
-    except (ledger.LedgerError, ValueError):
+    except (ledger.LedgerError, ValueError, psycopg.Error):
         raise HTTPException(404, "Candidate unavailable")
     if not document or document.get("merchant_id") != merchant_id:
         raise HTTPException(404, "Candidate unavailable")
-    if document["posting_status"] != "NEEDS_REVIEW" or document["snapshot_sha256"] != reply.revision:
-        raise HTTPException(409, "Candidate changed. Refresh before replying.")
+    if document["posting_status"] in ("POSTED", "CANCELLED"):
+        raise HTTPException(409, f"Candidate is already {document['posting_status'].lower()}.")
+    if document["posting_status"] != "NEEDS_REVIEW":
+        raise HTTPException(409, "Candidate does not require clarification. Refresh before continuing.")
+    if document["snapshot_sha256"] != reply.revision:
+        raise HTTPException(409, "Candidate revision changed. Refresh before replying.")
     current = TransactionCandidate.model_validate(document["extracted_snapshot"])
     facts = current.model_dump_json(exclude={"validation_status", "validation_warnings", "requires_review"})
     prompt = (f"Update the same transaction with the merchant's reply. Retain known facts. "
@@ -217,10 +273,15 @@ def clarify_candidate(candidate_id: str, reply: ClarificationReply,
     try:
         result = ledger.review_candidate(merchant_id, candidate_id, reviewed_by=merchant_id,
             corrected_candidate=corrected, review_note=reply.answer, expected_snapshot_sha256=reply.revision)
-    except (ledger.LedgerError, ValueError) as exc:
+        updated = ledger.get_candidate_record(merchant_id, candidate_id)
+    except (ledger.LedgerError, ValueError, psycopg.Error) as exc:
         raise HTTPException(409, "Candidate unavailable or details inconsistent. Refresh and check the amounts.") from exc
-    return {"candidate_id": result.candidate_id, "posting_status": result.posting_status,
-            "question": corrected.clarification_question}
+    return {
+        "candidate_id": result.candidate_id,
+        "posting_status": result.posting_status,
+        "revision": updated.get("snapshot_sha256"),
+        "question": corrected.clarification_question,
+    }
 
 
 @router.post("/candidates/{candidate_id}/review")

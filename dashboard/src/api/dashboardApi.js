@@ -55,6 +55,15 @@ export async function fetchCandidates(merchantId) {
   }
 }
 
+export async function adjustInventory(payload) {
+  try {
+    const { data } = await apiClient.post('/api/v1/dashboard/inventory/adjust', payload);
+    return data;
+  } catch (err) {
+    throw toApiError(err, 'Unable to update inventory.');
+  }
+}
+
 export async function confirmCandidate(merchantId, candidateId) {
   try {
     const { data } = await apiClient.post('/api/v1/dashboard/candidates/confirm', {

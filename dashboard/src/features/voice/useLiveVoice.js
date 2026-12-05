@@ -81,6 +81,7 @@ export default function useLiveVoice({
   const freqScratchRef = useRef(new Uint8Array(32));
   const nextPlayTimeRef = useRef(0);
   const activeSourcesRef = useRef(new Set());
+  const pendingPlaybackFramesRef = useRef([]);
   const pendingAudioMetaRef = useRef(null);
   const activeGenerationRef = useRef(0);
   const minValidGenerationRef = useRef(0);
@@ -105,26 +106,9 @@ export default function useLiveVoice({
     speakerMutedRef.current = speakerMuted;
   }, [speakerMuted]);
 
-  const ensurePlaybackContext = useCallback(() => {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return null;
-    if (!playbackCtxRef.current || playbackCtxRef.current.state === 'closed') {
-      playbackCtxRef.current = new AudioCtx();
-      const analyser = playbackCtxRef.current.createAnalyser();
-      analyser.fftSize = 64;
-      analyser.smoothingTimeConstant = 0.72;
-      analyser.connect(playbackCtxRef.current.destination);
-      playbackAnalyserRef.current = analyser;
-      nextPlayTimeRef.current = playbackCtxRef.current.currentTime;
-    }
-    if (playbackCtxRef.current.state === 'suspended') {
-      playbackCtxRef.current.resume().catch(() => {});
-    }
-    return playbackCtxRef.current;
-  }, []);
-
   const stopPlayback = useCallback(() => {
     pendingAudioMetaRef.current = null;
+    pendingPlaybackFramesRef.current = [];
     minValidGenerationRef.current = activeGenerationRef.current + 1;
     activeSourcesRef.current.forEach((source) => {
       try {
@@ -246,11 +230,7 @@ export default function useLiveVoice({
     }
   }, [flushPcmBuffer]);
 
-  const schedulePcmPlayback = useCallback((arrayBuffer, sampleRate) => {
-    if (speakerMutedRef.current) return;
-    const ctx = ensurePlaybackContext();
-    if (!ctx) return;
-
+  const playPcmBufferOnRunningCtx = useCallback((ctx, arrayBuffer, sampleRate) => {
     const float32 = pcm16ToFloat32(arrayBuffer);
     if (float32.length === 0) return;
 
@@ -278,7 +258,51 @@ export default function useLiveVoice({
     };
     source.start(startAt);
     setConnectionState('speaking');
-  }, [ensurePlaybackContext]);
+  }, []);
+
+  const flushPendingPlayback = useCallback(() => {
+    const ctx = playbackCtxRef.current;
+    if (!ctx || ctx.state !== 'running' || speakerMutedRef.current) return;
+    const queued = pendingPlaybackFramesRef.current.splice(0);
+    for (const frame of queued) {
+      if (frame.generation >= minValidGenerationRef.current) {
+        playPcmBufferOnRunningCtx(ctx, frame.arrayBuffer, frame.sampleRate);
+      }
+    }
+  }, [playPcmBufferOnRunningCtx]);
+
+  const ensurePlaybackContext = useCallback(() => {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!playbackCtxRef.current || playbackCtxRef.current.state === 'closed') {
+      playbackCtxRef.current = new AudioCtx();
+      const analyser = playbackCtxRef.current.createAnalyser();
+      analyser.fftSize = 64;
+      analyser.smoothingTimeConstant = 0.72;
+      analyser.connect(playbackCtxRef.current.destination);
+      playbackAnalyserRef.current = analyser;
+      nextPlayTimeRef.current = playbackCtxRef.current.currentTime;
+    }
+    if (playbackCtxRef.current.state === 'suspended') {
+      playbackCtxRef.current.resume().then(flushPendingPlayback).catch(() => {});
+    }
+    return playbackCtxRef.current;
+  }, [flushPendingPlayback]);
+
+  const schedulePcmPlayback = useCallback((arrayBuffer, sampleRate, generation = activeGenerationRef.current) => {
+    if (speakerMutedRef.current) return;
+    const ctx = ensurePlaybackContext();
+    if (!ctx) return;
+
+    if (ctx.state !== 'running') {
+      pendingPlaybackFramesRef.current.push({ arrayBuffer, sampleRate, generation });
+      ctx.resume().then(flushPendingPlayback).catch(() => {});
+      return;
+    }
+
+    flushPendingPlayback();
+    playPcmBufferOnRunningCtx(ctx, arrayBuffer, sampleRate);
+  }, [ensurePlaybackContext, flushPendingPlayback, playPcmBufferOnRunningCtx]);
 
   const mergeTranscript = useCallback((role, text, finished) => {
     if (!text) return;
@@ -388,7 +412,7 @@ export default function useLiveVoice({
           if (!meta) return;
           if (meta.generation < minValidGenerationRef.current) return;
           const rate = parsePcmSampleRate(meta.mimeType, negotiatedFormat.outputRate);
-          schedulePcmPlayback(event.data, rate);
+          schedulePcmPlayback(event.data, rate, meta.generation);
           return;
         }
 
