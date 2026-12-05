@@ -146,6 +146,11 @@ SELECT set_config('app.merchant_id','',false);
 SELECT pg_temp.assert_ok((SELECT count(*)=0 FROM products),'missing tenant fails closed');
 SELECT pg_temp.assert_ok((SELECT count(*)=0 FROM product_variants),'missing tenant hides variants');
 SELECT pg_temp.assert_ok((SELECT count(*)=0 FROM committed_events),'missing tenant hides invoice events');
+SELECT set_config('app.outbox_discovery','1',false);
+SELECT pg_temp.assert_ok((SELECT count(*)=0 FROM committed_events),'app role cannot bypass committed_events RLS with discovery setting');
+SELECT pg_temp.assert_ok((SELECT count(*)=0 FROM projection_outbox),'app role cannot bypass projection_outbox RLS with discovery setting');
+SELECT set_config('app.outbox_discovery','',false);
+SELECT pg_temp.assert_ok((SELECT count(*)=1 FROM discover_pending_outbox_merchants(10)),'discovery returns approved merchant with pending event');
 RESET ROLE;
 
 SELECT pg_temp.expect_error(format('INSERT INTO confirmations(merchant_id,candidate_id,source_message_id,request_id,action,actor_phone,candidate_revision,expected_snapshot_sha256) SELECT merchant_id,id,source_message_id,''premature'',''CONFIRM'',''+918001111111'',revision,snapshot_sha256 FROM transaction_candidates WHERE id=%L',:'review_id'),

@@ -22,3 +22,11 @@ class PostgresDatabase:
         ) as conn:
             conn.execute("SELECT set_config('app.merchant_id', %s, true)", (tenant,))
             yield conn
+
+    @contextmanager
+    def read_only(self):
+        with psycopg.connect(
+            self.dsn, row_factory=dict_row, connect_timeout=10
+        ) as conn:
+            conn.execute("SET TRANSACTION READ ONLY")
+            yield conn

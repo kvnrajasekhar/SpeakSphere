@@ -484,6 +484,8 @@ CREATE INDEX variants_product_idx ON product_variants(merchant_id,product_id);
 CREATE INDEX variants_aliases_idx ON product_variants USING gin(aliases);
 CREATE INDEX committed_events_ready_idx ON committed_events(available_at,id)
     WHERE status IN ('PENDING','FAILED');
+CREATE INDEX committed_events_merchant_pending_idx ON committed_events(merchant_id,available_at,id)
+    WHERE status IN ('PENDING','FAILED','PROCESSING');
 CREATE INDEX balances_party_idx ON party_balance_movements(merchant_id,party_id);
 CREATE INDEX items_transaction_idx ON transaction_items(merchant_id,transaction_id);
 CREATE INDEX journal_lines_entry_idx ON journal_lines(merchant_id,journal_entry_id);
@@ -882,4 +884,80 @@ END $$;
 DROP TRIGGER IF EXISTS reversal_compensation_check ON transactions;
 CREATE CONSTRAINT TRIGGER reversal_compensation_check AFTER INSERT ON transactions
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_reversal_compensation();
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname=current_schema() AND tablename='merchants' AND policyname='merchant_outbox_discovery') THEN
+    CREATE POLICY merchant_outbox_discovery ON merchants FOR SELECT USING (
+        is_approved
+        AND current_setting('app.outbox_discovery',true)='1'
+        AND current_user=(
+            SELECT r.rolname FROM pg_catalog.pg_roles r
+            JOIN pg_catalog.pg_class c ON c.relowner=r.oid
+            WHERE c.oid='merchants'::regclass
+        )
+    );
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname=current_schema() AND tablename='committed_events' AND policyname='outbox_discovery_scope') THEN
+    CREATE POLICY outbox_discovery_scope ON committed_events FOR SELECT USING (
+        current_setting('app.outbox_discovery',true)='1'
+        AND current_user=(
+            SELECT r.rolname FROM pg_catalog.pg_roles r
+            JOIN pg_catalog.pg_class c ON c.relowner=r.oid
+            WHERE c.oid='committed_events'::regclass
+        )
+        AND EXISTS (SELECT 1 FROM merchants m WHERE m.id=merchant_id AND m.is_approved)
+    );
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname=current_schema() AND tablename='projection_outbox' AND policyname='outbox_discovery_scope') THEN
+    CREATE POLICY outbox_discovery_scope ON projection_outbox FOR SELECT USING (
+        current_setting('app.outbox_discovery',true)='1'
+        AND current_user=(
+            SELECT r.rolname FROM pg_catalog.pg_roles r
+            JOIN pg_catalog.pg_class c ON c.relowner=r.oid
+            WHERE c.oid='projection_outbox'::regclass
+        )
+        AND EXISTS (SELECT 1 FROM merchants m WHERE m.id=merchant_id AND m.is_approved)
+    );
+  END IF;
+END $$;
+CREATE OR REPLACE FUNCTION discover_pending_outbox_merchants(p_limit integer DEFAULT 100)
+RETURNS TABLE(merchant_id uuid)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    row_rec record;
+    bounded_limit integer := GREATEST(1, LEAST(COALESCE(p_limit, 100), 1001));
+BEGIN
+    PERFORM set_config('app.outbox_discovery', '1', true);
+    FOR row_rec IN
+        SELECT m.id
+        FROM merchants m
+        WHERE m.is_approved
+          AND (
+              EXISTS (
+                  SELECT 1 FROM committed_events e
+                  WHERE e.merchant_id = m.id
+                    AND e.event_type = 'INVOICE_PDF_REQUESTED'
+                    AND e.available_at <= now()
+                    AND (
+                        e.status IN ('PENDING', 'FAILED')
+                        OR (e.status = 'PROCESSING' AND (e.lease_until IS NULL OR e.lease_until < now()))
+                    )
+              )
+              OR EXISTS (
+                  SELECT 1 FROM projection_outbox p
+                  WHERE p.merchant_id = m.id
+                    AND p.delivered_at IS NULL
+              )
+          )
+        ORDER BY m.created_at, m.id
+        LIMIT bounded_limit
+    LOOP
+        merchant_id := row_rec.id;
+        RETURN NEXT;
+    END LOOP;
+    PERFORM set_config('app.outbox_discovery', '', true);
+END;
+$$;
 COMMIT;
