@@ -8,6 +8,7 @@ import {
   Mic,
   MicOff,
   PhoneOff,
+  Pointer,
   RefreshCw,
   Send,
   Volume2,
@@ -45,6 +46,8 @@ export default function VoiceWorkspace({
   const [textInput, setTextInput] = useState('');
   const [sendingText, setSendingText] = useState(false);
   const [textNotice, setTextNotice] = useState('');
+  const [dismissedFocusKey, setDismissedFocusKey] = useState('');
+  const [mobileBannerBusy, setMobileBannerBusy] = useState(false);
   const chatBottomRef = useRef(null);
   const mobileBottomRef = useRef(null);
 
@@ -53,6 +56,14 @@ export default function VoiceWorkspace({
   );
   const activeCandidate =
     pending.find((c) => c.candidate_id === selectedCandidateId) || pending[0] || null;
+  const activeRev = activeCandidate?.revision || activeCandidate?.snapshot_sha256 || '';
+  const guidedFocusKey = activeCandidate ? `${activeCandidate.candidate_id}:${activeRev}` : '';
+  const guidedFocusActive = Boolean(guidedFocusKey && guidedFocusKey !== dismissedFocusKey);
+  const activeVal = activeCandidate ? validationByCandidate?.[activeCandidate.candidate_id] : null;
+  const activeSnap = activeCandidate?.extracted_snapshot || activeCandidate?.candidate || {};
+  const isOwnerApproval =
+    (activeVal?.status || activeCandidate?.validation_status || activeSnap.validation_status) ===
+    'REQUIRES_OWNER_APPROVAL';
 
   useEffect(() => {
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -91,7 +102,6 @@ export default function VoiceWorkspace({
     live.micActive || ['listening', 'processing', 'speaking', 'connecting', 'reconnecting'].includes(live.connectionState);
 
   const statusPillText = `${t.status[live.connectionState] || t.status.idle} · ${latencyText}`;
-  const activeSnap = activeCandidate?.extracted_snapshot || activeCandidate?.candidate || {};
 
   return (
     <div className="h-full min-h-0 flex flex-col">
@@ -305,6 +315,86 @@ export default function VoiceWorkspace({
               <div ref={mobileBottomRef} />
             </div>
 
+            {/* Mobile Prominent Action-Required Banner above Bottom Input Bar */}
+            {activeCandidate && (
+              <div className="shrink-0 mb-2 bg-[#FFF7ED] border-2 border-[#FF6845] rounded-2xl p-3 space-y-2 shadow-sm ss-msg-enter">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Pointer className="w-4 h-4 text-[#FF6845] motion-safe:animate-bounce shrink-0" aria-hidden="true" />
+                    <span className="text-xs font-bold text-[#202C2B] truncate">
+                      {t.voice.actionNeededCue}: {activeSnap.buyer_name || activeSnap.party_name || t.review.walkIn}
+                    </span>
+                  </div>
+                  <span className="text-xs font-semibold text-ink tabular-nums shrink-0">
+                    {activeSnap.total_amount != null ? formatInr(activeSnap.total_amount, language) : '—'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {isOwnerApproval && activeVal?.policy_digest ? (
+                    <button
+                      type="button"
+                      disabled={mobileBannerBusy}
+                      onClick={async () => {
+                        setMobileBannerBusy(true);
+                        try {
+                          await onApproveException?.(activeCandidate.candidate_id, activeRev, activeVal.policy_digest);
+                        } finally {
+                          setMobileBannerBusy(false);
+                        }
+                      }}
+                      className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#92400E] text-white text-xs font-semibold disabled:opacity-50"
+                    >
+                      {t.review.approveException}
+                    </button>
+                  ) : activeCandidate.posting_status === 'PENDING_CONFIRMATION' ? (
+                    <button
+                      type="button"
+                      disabled={mobileBannerBusy}
+                      onClick={async () => {
+                        setMobileBannerBusy(true);
+                        try {
+                          await onConfirmSale?.({
+                            candidateId: activeCandidate.candidate_id,
+                            revision: activeRev,
+                            snapshot: activeSnap,
+                          });
+                        } finally {
+                          setMobileBannerBusy(false);
+                        }
+                      }}
+                      className="min-h-[40px] px-3 py-1.5 rounded-xl bg-tealBrand text-white text-xs font-semibold disabled:opacity-50"
+                    >
+                      {t.review.confirmSale}
+                    </button>
+                  ) : null}
+
+                  <button
+                    type="button"
+                    disabled={mobileBannerBusy}
+                    onClick={async () => {
+                      setMobileBannerBusy(true);
+                      try {
+                        await onCancelDraft?.({ candidateId: activeCandidate.candidate_id });
+                      } finally {
+                        setMobileBannerBusy(false);
+                      }
+                    }}
+                    className="min-h-[40px] px-3 py-1.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] text-xs font-semibold disabled:opacity-50"
+                  >
+                    {t.inventory.cancelBtn}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onToggleMobilePreview?.(true)}
+                    className="min-h-[40px] px-3 py-1.5 rounded-xl border border-stoneBorder bg-surface text-ink text-xs font-semibold ml-auto"
+                  >
+                    {t.voice.openReview}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Anchored Bottom Pill Input & Coral Mic + Teal Live/Send (Normal Flex Flow, Zero Overlay) */}
             <form onSubmit={handleSendText} className="shrink-0 pt-2 pb-1 space-y-1">
               <div className="flex items-center justify-between px-2 text-[11px] text-inkSecondary">
@@ -369,7 +459,9 @@ export default function VoiceWorkspace({
         {/* LEFT COLUMN: Agent Avatar, Lip-Sync Waveform & Coral Mic Controls */}
         <aside
           aria-label={t.voice.agentTitle}
-          className="lg:col-span-3 lg:h-full lg:min-h-0 lg:overflow-y-auto bg-surface border border-stoneBorder rounded-2xl p-3.5 flex flex-col justify-between gap-2 ss-card-motion"
+          className={`lg:col-span-3 lg:h-full lg:min-h-0 lg:overflow-y-auto bg-surface border border-stoneBorder rounded-2xl p-3.5 flex flex-col justify-between gap-2 ss-card-motion transition-opacity duration-300 ${
+            guidedFocusActive ? 'opacity-45 hover:opacity-95' : ''
+          }`}
         >
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -499,7 +591,9 @@ export default function VoiceWorkspace({
         {/* CENTER COLUMN: Session Chat & Pinned-Bottom Composer Bar */}
         <section
           aria-label={t.voice.sessionChatTitle}
-          className="lg:col-span-5 lg:h-full lg:min-h-0 lg:overflow-hidden bg-surface border border-stoneBorder rounded-2xl p-3.5 flex flex-col justify-between ss-card-motion"
+          className={`lg:col-span-5 lg:h-full lg:min-h-0 lg:overflow-hidden bg-surface border border-stoneBorder rounded-2xl p-3.5 flex flex-col justify-between ss-card-motion transition-opacity duration-300 ${
+            guidedFocusActive ? 'opacity-45 hover:opacity-95' : ''
+          }`}
         >
           <div className="space-y-3 flex-1 flex flex-col min-h-0">
             <div className="flex items-center justify-between border-b border-stoneBorder pb-2.5 shrink-0">
@@ -630,10 +724,16 @@ export default function VoiceWorkspace({
 
         {/* RIGHT COLUMN: Preview (Sale Draft / Invoice + Live Stock Reflection) */}
         <div className="lg:col-span-4 lg:h-full lg:min-h-0 lg:overflow-y-auto space-y-3 pr-0.5">
-          <div className="bg-surface border border-stoneBorder rounded-2xl p-4 space-y-2.5">
+          <div
+            className={`bg-surface border rounded-2xl p-4 space-y-2.5 transition-shadow duration-300 ${
+              guidedFocusActive
+                ? 'border-[#FF6845] ring-2 ring-[#FF6845] ring-offset-2 ring-offset-canvas'
+                : 'border-stoneBorder'
+            }`}
+          >
             <h2 className="text-base font-semibold text-ink">{t.voice.previewTitle}</h2>
             <SaleReviewCard
-                candidateActions={candidateActions}
+              candidateActions={candidateActions}
               candidates={candidates}
               selectedCandidateId={selectedCandidateId}
               onSelectCandidate={onSelectCandidate}
@@ -646,6 +746,8 @@ export default function VoiceWorkspace({
               onCancelDraft={onCancelDraft}
               onClarifyCandidate={onClarifyCandidate}
               onReviewCandidate={onReviewCandidate}
+              guidedFocusActive={guidedFocusActive}
+              onDismissGuidedFocus={() => setDismissedFocusKey(guidedFocusKey)}
               language={language}
               t={t}
             />

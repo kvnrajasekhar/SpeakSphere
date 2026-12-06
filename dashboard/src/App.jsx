@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import { setOnUnauthorized } from './api/client';
 import {
   fetchAuthConfig,
@@ -58,6 +59,10 @@ export default function App() {
   const [googleClientId, setGoogleClientId] = useState('');
   const [developmentLoginEnabled, setDevelopmentLoginEnabled] = useState(false);
   const [onboarding, setOnboarding] = useState(null);
+  const [stagingToast, setStagingToast] = useState(null);
+  const seenStagedKeysRef = useRef(new Set());
+  const hasLoadedCandidatesRef = useRef(false);
+  const toastTimerRef = useRef(null);
   const [startupError, setStartupError] = useState(false);
 
   const [activeTab, setActiveTab] = useState('voice');
@@ -145,10 +150,30 @@ export default function App() {
       if (inv) setInventory(inv);
       if (part) setParties(part);
       if (txns) setTransactions(txns);
-      if (cands) setCandidates(cands.map((c) => {
-        const status = candidateActionsRef.current.get(c.candidate_id);
-        return ['POSTED', 'CANCELLED'].includes(status) ? { ...c, posting_status: status } : c;
-      }));
+      if (cands) {
+        const mapped = cands.map((c) => {
+          const status = candidateActionsRef.current.get(c.candidate_id);
+          return ['POSTED', 'CANCELLED'].includes(status) ? { ...c, posting_status: status } : c;
+        });
+        setCandidates(mapped);
+        const stagedStatuses = new Set(['PENDING_CONFIRMATION', 'NEEDS_REVIEW', 'STAGED', 'PENDING']);
+        if (!hasLoadedCandidatesRef.current) {
+          mapped.forEach((c) => {
+            if (stagedStatuses.has(c.posting_status)) {
+              seenStagedKeysRef.current.add(`${c.candidate_id}:${c.revision || c.snapshot_sha256 || c.posting_status}`);
+            }
+          });
+          hasLoadedCandidatesRef.current = true;
+        } else {
+          const newlyStaged = mapped.find((c) => {
+            const key = `${c.candidate_id}:${c.revision || c.snapshot_sha256 || c.posting_status}`;
+            return stagedStatuses.has(c.posting_status) && !seenStagedKeysRef.current.has(key);
+          });
+          if (newlyStaged) {
+            triggerStagingToast(newlyStaged);
+          }
+        }
+      }
     } finally {
       setRefreshing(false);
     }
@@ -167,10 +192,46 @@ export default function App() {
     }
   }, [MERCHANT_ID, fetchDashboardData]);
 
+  const triggerStagingToast = useCallback((cand) => {
+    if (!cand?.candidate_id) return;
+    const key = `${cand.candidate_id}:${cand.revision || cand.snapshot_sha256 || cand.posting_status || 'STAGED'}`;
+    if (seenStagedKeysRef.current.has(key)) return;
+    seenStagedKeysRef.current.add(key);
+
+    const snap = cand.extracted_snapshot || {};
+    const party = snap.customer_name || snap.party_name || '';
+    const firstItem = Array.isArray(snap.items) ? snap.items[0] : null;
+    const itemText = firstItem
+      ? `${firstItem.quantity ?? ''} ${firstItem.item_name || ''}`.trim()
+      : '';
+    const amount = Number(snap.total_amount ?? 0);
+    const summary =
+      [itemText || party, amount > 0 ? `₹${amount.toLocaleString('en-IN')}` : '']
+        .filter(Boolean)
+        .join(' · ') || t.activity.pendingSection;
+
+    setStagingToast({ candidateId: cand.candidate_id, summary });
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      setStagingToast(null);
+    }, 8000);
+  }, [t.activity.pendingSection]);
+
   const handleCandidateEvent = useCallback((event) => {
     if (event.type === 'candidate.updated') {
       setSelectedCandidateId(event.candidate_id || '');
       setSavedReceipt(null);
+      const effectiveStatus = ['POSTED', 'CANCELLED'].includes(candidateActionsRef.current.get(event.candidate_id))
+        ? candidateActionsRef.current.get(event.candidate_id)
+        : event.status;
+      if (['PENDING_CONFIRMATION', 'NEEDS_REVIEW', 'STAGED', 'PENDING'].includes(effectiveStatus)) {
+        triggerStagingToast({
+          candidate_id: event.candidate_id,
+          revision: event.revision,
+          posting_status: effectiveStatus,
+          extracted_snapshot: event.candidate,
+        });
+      }
       setCandidates((prev) => {
         const nextRow = {
           candidate_id: event.candidate_id,
@@ -599,6 +660,7 @@ export default function App() {
               parties={parties}
               validationByCandidate={validationByCandidate}
               onApproveException={handleApproveException}
+              onCancelDraft={handleCancelDraft}
               onOpenVoiceReview={(candId) => {
                 if (candId) {
                   setSelectedCandidateId(candId);
@@ -665,6 +727,46 @@ export default function App() {
       <div className={isVoiceTab ? 'hidden lg:block' : ''}>
         <Footer t={t} />
       </div>
+
+      {stagingToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-24 left-3 right-3 lg:bottom-6 lg:left-auto lg:right-6 lg:max-w-md z-50 bg-ink text-white rounded-xl shadow-lg border border-tealBrand/40 px-4 py-3 flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-[#5EEAD4]">
+              {t.voice?.stagedToastTitle || 'Staged for review'}
+            </div>
+            <div className="text-sm font-medium truncate mt-0.5">
+              {stagingToast.summary}
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedCandidateId(stagingToast.candidateId);
+                setSavedReceipt(null);
+                setActiveTab('voice');
+                setMobilePreviewOpen(true);
+                setStagingToast(null);
+              }}
+              className="min-h-[36px] px-3 py-1.5 rounded-lg bg-coralBrand hover:bg-coralBrand-hover text-white text-xs font-semibold transition-colors"
+            >
+              {t.voice?.toastReviewBtn || 'Review'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setStagingToast(null)}
+              aria-label={t.voice?.dismissCue || 'Dismiss'}
+              className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-white/70 hover:text-white hover:bg-white/10"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
       </div>
     </div>
   );

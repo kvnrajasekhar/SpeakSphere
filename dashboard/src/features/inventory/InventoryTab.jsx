@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Mic, Package, Plus, Search } from 'lucide-react';
+import { AlertTriangle, Edit3, Mic, Minus, Package, Plus, Search } from 'lucide-react';
 import Badge from '../../components/common/Badge';
 import { formatInr, formatTemplate } from '../../i18n/translations';
 
@@ -21,6 +21,52 @@ export default function InventoryTab({
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
   const requestIdRef = useRef('');
+  const [editingKey, setEditingKey] = useState('');
+  const [editQty, setEditQty] = useState(1);
+  const [editUnitCost, setEditUnitCost] = useState('');
+  const [editSubmitting, setEditSubmitting] = useState(false);
+  const [editError, setEditError] = useState('');
+  const editRequestIdRef = useRef('');
+
+  const openCardEditor = (it, cardKey) => {
+    setEditingKey(cardKey);
+    setEditQty(1);
+    setEditUnitCost(it.unit_cost != null ? String(it.unit_cost) : '');
+    setEditError('');
+    editRequestIdRef.current = '';
+  };
+
+  const handleCardUpdateSubmit = async (e, it) => {
+    e.preventDefault();
+    if (editSubmitting || !onAdjustInventory) return;
+    const qtyNum = Number(editQty);
+    if (!Number.isFinite(qtyNum) || qtyNum === 0) {
+      setEditError(t.inventory?.addQuantityLabel || 'Enter a non-zero quantity');
+      return;
+    }
+    setEditError('');
+    if (!editRequestIdRef.current) {
+      editRequestIdRef.current = `card-${crypto.randomUUID()}`;
+    }
+    setEditSubmitting(true);
+    try {
+      await onAdjustInventory({
+        item_name: it.item_name,
+        quantity: qtyNum,
+        unit: it.unit || 'pieces',
+        variant_label: it.variant_label || undefined,
+        unit_cost: editUnitCost !== '' ? Number(editUnitCost) : undefined,
+        adjustment_type: 'stock_added',
+        request_id: editRequestIdRef.current,
+      });
+      editRequestIdRef.current = '';
+      setEditingKey('');
+    } catch (err) {
+      setEditError(err?.message || 'Failed to update stock');
+    } finally {
+      setEditSubmitting(false);
+    }
+  };
 
   const handleManualSubmit = async (e) => {
     e.preventDefault();
@@ -281,6 +327,120 @@ export default function InventoryTab({
                     {it.reorder_level} {it.unit}
                   </span>
                 </div>
+
+                {(() => {
+                  const cardKey = it.sku_id || `${it.item_name}::${it.variant_label || ''}`;
+                  const isEditing = editingKey === cardKey;
+                  if (!onAdjustInventory) return null;
+                  if (!isEditing) {
+                    return (
+                      <div className="pt-2.5 mt-2.5 border-t border-borderLight flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => openCardEditor(it, cardKey)}
+                          aria-label={t.inventory?.updateStockBtn || 'Update'}
+                          title={t.inventory?.updateStockBtn || 'Update'}
+                          className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-lg border border-borderLight bg-surface hover:bg-canvas text-ink text-xs font-semibold transition-colors"
+                        >
+                          <Edit3 className="w-4 h-4 text-tealBrand" aria-hidden="true" />
+                          <span className="hidden sm:inline">{t.inventory?.updateStockBtn || 'Update'}</span>
+                        </button>
+                      </div>
+                    );
+                  }
+                  return (
+                    <form
+                      onSubmit={(e) => handleCardUpdateSubmit(e, it)}
+                      className="pt-3 mt-3 border-t border-borderLight space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs text-inkSecondary">
+                        <span className="font-medium text-ink">
+                          {t.inventory?.addQuantityLabel || 'Add / adjust quantity'} ({it.unit})
+                        </span>
+                        <span className="tabular-nums">
+                          {it.current_stock} →{' '}
+                          <strong className="text-tealBrand">
+                            {Number(it.current_stock || 0) + (Number(editQty) || 0)}
+                          </strong>
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditQty((q) => (Number(q) || 0) - 1)}
+                          aria-label="Decrease quantity by 1"
+                          className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-borderLight bg-surface hover:bg-canvas text-ink"
+                        >
+                          <Minus className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                        <input
+                          type="number"
+                          step="any"
+                          value={editQty}
+                          onChange={(e) => setEditQty(e.target.value)}
+                          className="min-h-[40px] w-20 px-2.5 py-1.5 rounded-lg border border-borderLight bg-surface text-ink text-sm font-semibold text-center tabular-nums"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setEditQty((q) => (Number(q) || 0) + 1)}
+                          aria-label="Increase quantity by 1"
+                          className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-borderLight bg-surface hover:bg-canvas text-ink"
+                        >
+                          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                        {[5, 10].map((step) => (
+                          <button
+                            key={step}
+                            type="button"
+                            onClick={() => setEditQty((q) => (Number(q) || 0) + step)}
+                            className="min-h-[40px] px-2.5 py-1.5 rounded-lg border border-borderLight bg-canvas hover:bg-tealBrand-tint text-ink text-xs font-semibold tabular-nums"
+                          >
+                            +{step}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <label className="text-xs text-inkSecondary shrink-0">
+                          {t.inventory?.unitCost || 'Cost (₹)'}
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          placeholder="Optional"
+                          value={editUnitCost}
+                          onChange={(e) => setEditUnitCost(e.target.value)}
+                          className="min-h-[38px] w-full px-2.5 py-1 rounded-lg border border-borderLight bg-surface text-ink text-xs tabular-nums"
+                        />
+                      </div>
+
+                      {editError && (
+                        <div className="text-xs text-coralBrand font-medium">{editError}</div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="submit"
+                          disabled={editSubmitting}
+                          className="min-h-[40px] flex-1 px-3 py-2 rounded-lg bg-tealBrand hover:bg-tealBrand-hover text-white text-xs font-semibold disabled:opacity-50"
+                        >
+                          {editSubmitting
+                            ? (t.inventory?.savingStockBtn || 'Saving...')
+                            : (t.inventory?.saveStockBtn || 'Save stock')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingKey('')}
+                          className="min-h-[40px] px-3 py-2 rounded-lg border border-borderLight bg-surface hover:bg-canvas text-ink text-xs font-medium"
+                        >
+                          {t.voice?.cancelBtn || 'Cancel'}
+                        </button>
+                      </div>
+                    </form>
+                  );
+                })()}
               </article>
             );
           })}

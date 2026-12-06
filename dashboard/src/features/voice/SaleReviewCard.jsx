@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   CheckCircle2,
   Download,
   Edit3,
@@ -9,6 +10,7 @@ import {
   RefreshCw,
   Share2,
   ShieldAlert,
+  X,
 } from 'lucide-react';
 import Badge from '../../components/common/Badge';
 import InventoryAdjustmentCard, { ReferenceDetails } from './InventoryAdjustmentCard';
@@ -46,6 +48,8 @@ export default function SaleReviewCard({
   onCancelDraft,
   onClarifyCandidate,
   onReviewCandidate,
+  guidedFocusActive = false,
+  onDismissGuidedFocus,
   language = 'en',
   t,
 }) {
@@ -74,6 +78,15 @@ export default function SaleReviewCard({
   const [pdfState, setPdfState] = useState('idle'); // idle | preparing | ready | failed
   const [pdfNotice, setPdfNotice] = useState('');
   const [cachedPdf, setCachedPdf] = useState(null);
+  const actionBarRef = useRef(null);
+
+  useEffect(() => {
+    if (!guidedFocusActive || !active?.candidateId) return;
+    const timer = setTimeout(() => {
+      actionBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [guidedFocusActive, active?.candidateId, active?.revision]);
 
   useEffect(() => {
     if (!active) return;
@@ -659,7 +672,26 @@ export default function SaleReviewCard({
       />
 
       {/* Final Confirmation Gate */}
-      <div className="pt-3 border-t border-stoneBorder flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
+      <div ref={actionBarRef} className="pt-3 border-t border-stoneBorder space-y-2.5">
+        {guidedFocusActive && (
+          <div className="flex items-center justify-between gap-2 bg-[#FFF7ED] border border-[#FF6845] rounded-xl px-3 py-2 text-xs font-semibold text-[#202C2B]">
+            <span className="inline-flex items-center gap-1.5">
+              <ArrowDown className="w-4 h-4 text-[#FF6845] motion-safe:animate-bounce shrink-0" aria-hidden="true" />
+              <span>{t.voice.reviewAndApproveCue}</span>
+            </span>
+            {onDismissGuidedFocus && (
+              <button
+                type="button"
+                onClick={onDismissGuidedFocus}
+                aria-label={t.voice.dismissCue}
+                className="p-1 rounded-md hover:bg-black/5 text-inkSecondary"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
         <button
           type="button"
           disabled={candidateActions.has(active.candidateId) || cancelling || confirming || isTerminal}
@@ -678,6 +710,7 @@ export default function SaleReviewCard({
           {confirming && <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" />}
           <span>{confirming ? t.review.confirming : t.review.confirmSale}</span>
         </button>
+        </div>
       </div>
     </section>
   );

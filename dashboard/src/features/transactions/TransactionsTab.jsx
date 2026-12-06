@@ -17,6 +17,7 @@ export default function TransactionsTab({
   parties = [],
   validationByCandidate = {},
   onApproveException,
+  onCancelDraft,
   onOpenVoiceReview,
   onStageReversal,
   onConfirmReversal,
@@ -27,6 +28,17 @@ export default function TransactionsTab({
   const [searchQuery, setSearchQuery] = useState('');
   const [showInventoryEntries, setShowInventoryEntries] = useState(false);
   const [approvingId, setApprovingId] = useState('');
+  const [cancellingId, setCancellingId] = useState('');
+
+  const handleCancelStaged = async (candidateId) => {
+    if (!onCancelDraft || !candidateId || cancellingId === candidateId) return;
+    setCancellingId(candidateId);
+    try {
+      await onCancelDraft({ candidateId });
+    } finally {
+      setCancellingId('');
+    }
+  };
   const [busyTxnId, setBusyTxnId] = useState('');
   const [stagedUndo, setStagedUndo] = useState(null); // { txnId, candidateId, revision, requestId, candidate }
   const [undoError, setUndoError] = useState('');
@@ -241,6 +253,16 @@ export default function TransactionsTab({
                     >
                       {t.voice.openReview}
                     </button>
+                    {onCancelDraft && (
+                      <button
+                        type="button"
+                        disabled={cancellingId === cand.candidate_id}
+                        onClick={() => handleCancelStaged(cand.candidate_id)}
+                        className="min-h-[40px] px-3.5 py-2 rounded-lg border border-borderLight bg-surface hover:bg-canvas text-ink text-sm font-medium disabled:opacity-50"
+                      >
+                        {t.voice?.cancelBtn || 'Cancel'}
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -248,20 +270,58 @@ export default function TransactionsTab({
           </div>
         )}
 
-        {/* Distinct Drafts vs Saved Sales Banner */}
+        {/* Staged Drafts List with direct Open Review + Cancel */}
         {otherPendingDrafts.length > 0 && (
-          <div className="bg-tealBrand-tint border border-[#B9D8D4] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="text-sm font-medium text-ink">
+          <div className="space-y-2.5">
+            <div className="text-xs font-semibold uppercase tracking-wide text-inkSecondary">
               {t.activity.pendingSection}:{' '}
-              <span className="font-semibold tabular-nums">{otherPendingDrafts.length}</span>
+              <span className="text-ink tabular-nums">{otherPendingDrafts.length}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => onOpenVoiceReview()}
-              className="min-h-[44px] px-4 py-2 rounded-lg bg-tealBrand hover:bg-tealBrand-hover text-white text-sm font-semibold shrink-0"
-            >
-              {t.voice.openReview}
-            </button>
+            {otherPendingDrafts.map((cand) => {
+              const isCancelling = cancellingId === cand.candidate_id;
+              const snap = cand.extracted_snapshot || {};
+              const label =
+                snap.customer_name ||
+                snap.party_name ||
+                cand.customer_name ||
+                snap.items?.[0]?.item_name ||
+                t.activity.pendingSection;
+              const amount = Number(snap.total_amount ?? cand.total_amount ?? 0);
+              return (
+                <div
+                  key={cand.candidate_id}
+                  className="bg-tealBrand-tint border border-[#B9D8D4] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-ink truncate">
+                      {label}
+                    </div>
+                    <div className="text-xs text-inkSecondary mt-0.5 tabular-nums">
+                      {amount > 0 ? `₹${amount.toLocaleString('en-IN')}` : cand.status}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onOpenVoiceReview(cand.candidate_id)}
+                      className="min-h-[40px] px-4 py-2 rounded-lg bg-tealBrand hover:bg-tealBrand-hover text-white text-sm font-semibold"
+                    >
+                      {t.voice.openReview}
+                    </button>
+                    {onCancelDraft && (
+                      <button
+                        type="button"
+                        disabled={isCancelling}
+                        onClick={() => handleCancelStaged(cand.candidate_id)}
+                        className="min-h-[40px] px-3.5 py-2 rounded-lg border border-borderLight bg-surface hover:bg-canvas text-ink text-sm font-medium disabled:opacity-50"
+                      >
+                        {t.voice?.cancelBtn || 'Cancel'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
 

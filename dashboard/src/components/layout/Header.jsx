@@ -99,6 +99,8 @@ export default function Header({
               className={`min-h-[40px] px-2.5 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 ss-btn-motion ${
                 activeTab === 'voice' && mobilePreviewOpen
                   ? 'bg-tealBrand text-white border-tealBrand'
+                  : pendingCount > 0
+                  ? 'bg-[#FFF7ED] border-[#FF6845] ring-2 ring-[#FF6845]/60 text-ink'
                   : 'bg-surface border-stoneBorder text-ink hover:bg-surfaceHover'
               }`}
             >
