@@ -28,11 +28,13 @@ The existing `deploy.sh` supplies legacy GCP settings. Prepare explicit PostgreS
 | Runtime | `ENVIRONMENT=production`; use the platform's `PORT` |
 | Dashboard | `GOOGLE_CLIENT_ID`, stable `DASHBOARD_SESSION_SECRET` (32+ characters), optional `DASHBOARD_SESSION_MAX_AGE` (default 30 days). Development password login is disabled in production. |
 | Browser access | `TRUSTED_ORIGINS` containing the exact public HTTPS origin |
-| Extraction | `GEMINI_API_KEY`; optional `GEMINI_MODEL` and `GEMINI_FALLBACK_MODEL` |
+| Extraction | AI Studio: `GEMINI_API_KEY`; Vertex: `GOOGLE_GENAI_USE_VERTEXAI=true` plus runtime credentials and project/location. Default model follows `EXTRACTOR_MODEL` (`gemini-3.8-flash`); `GEMINI_MODEL` overrides it. Fallback: `GEMINI_FALLBACK_MODEL` (`gemini-3.5-flash-lite`). |
 | Service outbound | Separate `INTERNAL_SEND_TOKEN` |
 | Invoice storage | `GCS_BUCKET_NAME` and storage/signing credentials |
 
 Inject credentials through the team's deployment secret management. Keep environment files out of the image and credential values out of command logs.
+
+Check `/health` for the deployed `default_model`. Existing `GEMINI_MODEL` overrides must be updated or removed when changing the extractor. A provider `404` means model availability/access must be checked for the configured project and location; do not restore the retired 2.5 fallback from the old task-log entry. Extraction logs include model and provider status code without request text or credentials. Verify both extraction and `/candidates/{id}/clarify` after deployment.
 
 ## Cloud SQL
 

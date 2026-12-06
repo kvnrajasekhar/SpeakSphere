@@ -28,6 +28,8 @@ def test_failed_projection_remains_pending_then_recovers(account,monkeypatch):
 
 
 def test_multi_tenant_discovery_and_rls_isolation(account,monkeypatch):
+    monkeypatch.setattr(drain_outboxes, 'claim_and_process_invoices',
+                        lambda *args, **kwargs: {'processed': 0, 'pending': False})
     _,db,mid_a,_=account
     mid_b=str(uuid4())
     with db.transaction(mid_b) as conn:
@@ -41,12 +43,12 @@ def test_multi_tenant_discovery_and_rls_isolation(account,monkeypatch):
         assert conn.execute('SELECT * FROM projection_outbox').fetchall()[0]['merchant_id']
         assert len(conn.execute('SELECT * FROM projection_outbox').fetchall())==1
 
-    discovered=drain_outboxes.discover_pending_merchants(10,db=db)
+    discovered=drain_outboxes.discover_pending_merchants(1000,db=db)
     assert mid_a in discovered and mid_b in discovered
 
     delivered=[]
     monkeypatch.setattr(projection,'publish',lambda client,row:delivered.append(str(row['merchant_id'])))
-    result=drain_outboxes.drain_all(max_merchants=10,limit=10,db=db,client=object())
+    result=drain_outboxes.drain_all(max_merchants=1000,limit=100,db=db,client=object())
     assert result['merchants_seen']>=2
     assert result['failed_merchants']==0
     assert result['pending'] is False

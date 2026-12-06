@@ -32,6 +32,7 @@ function normalizeCandidate(cand) {
 }
 
 export default function SaleReviewCard({
+  candidateActions = new Map(),
   candidates = [],
   selectedCandidateId,
   onSelectCandidate,
@@ -49,7 +50,7 @@ export default function SaleReviewCard({
   t,
 }) {
   const pending = candidates.filter(
-    (c) => c.posting_status !== 'POSTED' && c.posting_status !== 'CANCELLED'
+    (c) => ['PENDING_CONFIRMATION', 'NEEDS_REVIEW'].includes(c.posting_status)
   );
   const activeRaw =
     pending.find((c) => c.candidate_id === selectedCandidateId) || pending[0] || null;
@@ -142,6 +143,7 @@ export default function SaleReviewCard({
   if (isInventoryActive || isInventorySaved) {
     return (
       <InventoryAdjustmentCard
+        candidateActions={candidateActions}
         active={isInventoryActive ? active : null}
         pending={pending}
         selectedCandidateId={selectedCandidateId}
@@ -182,6 +184,13 @@ export default function SaleReviewCard({
             </div>
           )}
         </div>
+
+        {savedReceipt.negativeStock?.length > 0 && (
+          <div role="status" className="bg-[#FEF3C7] border border-[#FCD34D] text-[#92400E] rounded-lg p-3.5 text-sm">
+            <div className="font-semibold">{t.review.stockWarningTitle}</div>
+            <div>{savedReceipt.negativeStock.join(', ')} — {t.review.stockWarningBody}</div>
+          </div>
+        )}
 
         <div className="bg-surfaceMuted border border-stoneBorder rounded-xl p-4 space-y-3">
           <div className="flex items-center gap-2 text-sm font-medium text-ink">
@@ -653,7 +662,7 @@ export default function SaleReviewCard({
       <div className="pt-3 border-t border-stoneBorder flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
         <button
           type="button"
-          disabled={cancelling || confirming || isTerminal}
+          disabled={candidateActions.has(active.candidateId) || cancelling || confirming || isTerminal}
           onClick={handleCancel}
           className="min-h-[48px] px-4 py-2.5 rounded-xl border border-stoneBorder bg-surface hover:bg-surfaceHover text-ink text-base font-medium disabled:opacity-50"
         >
@@ -662,7 +671,7 @@ export default function SaleReviewCard({
 
         <button
           type="button"
-          disabled={!canConfirm || confirming}
+          disabled={candidateActions.has(active.candidateId) || !canConfirm || confirming || cancelling}
           onClick={handleConfirm}
           className="min-h-[48px] px-6 py-2.5 rounded-xl bg-tealBrand hover:bg-tealBrand-hover text-white text-base font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
         >

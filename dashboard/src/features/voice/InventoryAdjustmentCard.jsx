@@ -49,6 +49,7 @@ export function ReferenceDetails({
 }
 
 export default function InventoryAdjustmentCard({
+  candidateActions = new Map(),
   active,
   pending = [],
   selectedCandidateId,
@@ -265,7 +266,7 @@ export default function InventoryAdjustmentCard({
       <div className="pt-3 border-t border-stoneBorder flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
         <button
           type="button"
-          disabled={cancelling || confirming || isTerminal}
+          disabled={candidateActions.has(active.candidateId) || cancelling || confirming || isTerminal}
           onClick={handleCancel}
           className="min-h-[48px] px-4 py-2.5 rounded-xl border border-stoneBorder bg-surface hover:bg-surfaceHover text-ink text-base font-medium disabled:opacity-50"
         >
@@ -274,7 +275,7 @@ export default function InventoryAdjustmentCard({
 
         <button
           type="button"
-          disabled={!canConfirm || confirming}
+          disabled={candidateActions.has(active.candidateId) || !canConfirm || confirming || cancelling}
           onClick={handleConfirm}
           className="min-h-[48px] px-6 py-2.5 rounded-xl bg-tealBrand hover:bg-tealBrand-hover text-white text-base font-semibold inline-flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
         >

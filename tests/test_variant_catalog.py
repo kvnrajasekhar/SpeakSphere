@@ -44,6 +44,36 @@ def test_blank_start_sale_and_restock_same_variant(account):
     assert replay.txn_id == result.txn_id
 
 
+def test_new_inventory_item_then_negative_sale_leaves_staging(account):
+    _, db, mid, _ = account
+    candidate = sale()
+    assert ledger.missing_sale_items(mid, candidate, db=db) == ['Cotton Shirt']
+    item = ledger.create_inventory_item(mid, 'Cotton Shirt', 'pieces', 460, db=db)
+    assert ledger.create_inventory_item(mid, 'Cotton Shirt', 'pieces', 460, db=db) == item
+    assert ledger.missing_sale_items(mid, candidate, db=db) == []
+    with db.transaction(mid) as conn:
+        assert conn.execute('SELECT count(*) AS n FROM transactions').fetchone()['n'] == 0
+        assert conn.execute('SELECT count(*) AS n FROM products').fetchone()['n'] == 1
+        assert conn.execute('SELECT quantity_on_hand FROM inventory_balances').fetchone()['quantity_on_hand'] == 0
+        conn.execute("UPDATE merchants SET stock_policy='WARN_ALLOW' WHERE id=%s", (mid,))
+    staged = ledger.stage_candidate(mid, 'new-item-sale', candidate, source_channel='DASHBOARD', db=db)
+    record = ledger.get_candidate_record(mid, staged.candidate_id, db=db)
+    from concurrent.futures import ThreadPoolExecutor
+    def confirm(request):
+        return ledger.confirm_and_commit(mid, staged.candidate_id, confirmed_by=mid,
+            confirmation_request_id=request, expected_snapshot_sha256=record['snapshot_sha256'], db=db)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(confirm, ['approve-1', 'approve-2']))
+    assert results[0].txn_id == results[1].txn_id
+    assert ledger.list_candidates(mid, db=db) == []
+    assert ledger.get_candidate_record(mid, staged.candidate_id, db=db)['posting_status'] == 'POSTED'
+    with db.transaction(mid) as conn:
+        assert conn.execute('SELECT quantity_on_hand FROM inventory_balances').fetchone()['quantity_on_hand'] == -2
+        assert conn.execute('SELECT count(*) AS n FROM transactions').fetchone()['n'] == 1
+        previews = conn.execute('SELECT payload FROM projection_outbox ORDER BY sequence').fetchall()
+        assert previews[-1]['payload']['status'] == 'COMMITTED'
+
+
 def test_variant_price_discount_and_tenant_scope(account):
     _,db,mid,_=account
     product=str(uuid4())

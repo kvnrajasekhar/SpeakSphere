@@ -101,7 +101,7 @@ def test_queue_capacity_and_real_adk_lifecycle(monkeypatch):
         for _ in range(64): agent.queue.send_content(types.Content(parts=[types.Part(text='test')]))
         with pytest.raises(asyncio.QueueFull): agent.queue.send_content(types.Content(parts=[]))
         assert {tool.__name__ for tool in agent.agent.tools} == {
-            'resolve_or_stage_item','validate_split_payment_and_credit','commit_transaction','revert_transaction','inventory'}
+            'resolve_or_stage_item','validate_split_payment_and_credit','commit_transaction','revert_transaction','inventory', 'create_inventory_item'}
         await agent.close()
         assert agent.queue.closed
     asyncio.run(check())
@@ -157,7 +157,7 @@ def test_tool_proposal_never_commits(monkeypatch):
         async def emit(event): events.append(event)
         tools = live_tools.LiveTools('tenant', 'connection', emit)
         candidate = '{"transaction_type":"stock_added","validation_status":"ACCEPTED","items":[{"item_name":"Shirt","quantity":2,"unit":"pieces"}]}'
-        context = SimpleNamespace(function_call_id='call')
+        context = SimpleNamespace(function_call_id='call', state={})
         result = await tools.propose_transaction(candidate, context)
         assert result['type'] == 'candidate.updated'
         retry = await tools.propose_transaction(candidate, context)
@@ -178,6 +178,16 @@ def test_session_limit_reports_recovery_and_cleans_up(client,monkeypatch):
         event=ws.receive_json()
         assert event['type']=='session.expired' and event['retryable']
         assert event['recovery_url']=='/api/v1/workflow/recovery'
+
+
+def test_idle_session_reports_expiry_instead_of_provider_failure(client, monkeypatch, caplog):
+    monkeypatch.setattr(live, 'create_live_agent', FakeAgent)
+    monkeypatch.setattr(live, 'IDLE_SECONDS', 0.05)
+    sign_in(client)
+    with client.websocket_connect('/api/v1/voice/live', headers={'Origin': 'http://testserver'}) as ws:
+        assert ws.receive_json()['type'] == 'session.ready'
+        assert ws.receive_json()['type'] == 'session.expired'
+    assert 'Live session failed' not in caplog.text
 
 
 def test_audio_turn_telemetry_over_socket(client,monkeypatch):

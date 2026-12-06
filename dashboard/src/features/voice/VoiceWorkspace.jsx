@@ -21,6 +21,7 @@ import StockReflectionCard from './StockReflectionCard';
 import { formatAudioSeconds, formatBytes, formatInr } from '../../i18n/translations';
 
 export default function VoiceWorkspace({
+  candidateActions = new Map(),
   live,
   inventory = [],
   candidates = [],
@@ -48,7 +49,7 @@ export default function VoiceWorkspace({
   const mobileBottomRef = useRef(null);
 
   const pending = candidates.filter(
-    (c) => c.posting_status !== 'POSTED' && c.posting_status !== 'CANCELLED'
+    (c) => ['PENDING_CONFIRMATION', 'NEEDS_REVIEW'].includes(c.posting_status)
   );
   const activeCandidate =
     pending.find((c) => c.candidate_id === selectedCandidateId) || pending[0] || null;
@@ -116,6 +117,7 @@ export default function VoiceWorkspace({
 
             <div className="bg-surface border border-stoneBorder rounded-2xl p-3.5 space-y-3">
               <SaleReviewCard
+                candidateActions={candidateActions}
                 candidates={candidates}
                 selectedCandidateId={selectedCandidateId}
                 onSelectCandidate={onSelectCandidate}
@@ -631,6 +633,7 @@ export default function VoiceWorkspace({
           <div className="bg-surface border border-stoneBorder rounded-2xl p-4 space-y-2.5">
             <h2 className="text-base font-semibold text-ink">{t.voice.previewTitle}</h2>
             <SaleReviewCard
+                candidateActions={candidateActions}
               candidates={candidates}
               selectedCandidateId={selectedCandidateId}
               onSelectCandidate={onSelectCandidate}

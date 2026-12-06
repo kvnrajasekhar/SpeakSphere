@@ -98,6 +98,13 @@ def _staged(row, source, already=False):
     )
 
 
+def _preview(conn, merchant_id, row):
+    from app.services.firestore_projection import enqueue
+    enqueue(conn, merchant_id, f"merchants/{merchant_id}/live_previews/{row['id']}",
+            {'candidate_id': str(row['id']), 'revision': row['snapshot_sha256'],
+             'status': row['posting_status'], 'candidate': row['extracted_snapshot']})
+
+
 def _assessed(candidate, merchant):
     supplied = TransactionCandidate.model_validate(candidate).model_copy(deep=True)
     tx = rules.BusinessValidator.validate_candidate(
@@ -184,6 +191,7 @@ def stage_candidate(
             ),
         ).fetchone()
         row = row or _candidate(conn, merchant_id, cid)
+        _preview(conn, merchant_id, row)
         return _staged(row, source_message_id)
 
 
@@ -217,10 +225,46 @@ def list_candidates(merchant_id, *, db=None):
     with (db or get_db()).transaction(merchant_id) as conn:
         _merchant(conn, merchant_id)
         rows = conn.execute(
-            "SELECT * FROM transaction_candidates WHERE merchant_id=%s ORDER BY created_at DESC LIMIT 30",
+            """SELECT * FROM transaction_candidates WHERE merchant_id=%s
+            AND posting_status IN ('PENDING_CONFIRMATION','NEEDS_REVIEW') AND expires_at>now()
+            ORDER BY created_at DESC LIMIT 30""",
             (merchant_id,),
         ).fetchall()
         return [_candidate_record(r) for r in rows]
+
+
+def missing_sale_items(merchant_id, candidate, *, db=None):
+    from app.services.catalog_resolution import resolve_item
+    missing = []
+    with (db or get_db()).transaction(merchant_id) as conn:
+        _merchant(conn, merchant_id)
+        for item in candidate.items:
+            # Resolve without writing even when the spoken unit is still missing.
+            probe = item.model_copy(update={'unit': item.unit or 'pieces'})
+            try:
+                row = resolve_item(conn, merchant_id, probe, 'sale')
+            except rules._Hold as exc:
+                raise rules.HeldForReviewError(exc.reasons) from exc
+            if row['proposed']:
+                missing.append(item.item_name)
+    return missing
+
+
+def create_inventory_item(merchant_id, item_name, unit, standard_selling_price, *, db=None):
+    from math import isfinite
+    from app.schemas.transaction import LineItem
+    from app.services.catalog_resolution import resolve_item
+    if (not item_name.strip() or len(item_name) > 150 or not unit.strip() or len(unit) > 32
+            or not isfinite(standard_selling_price) or standard_selling_price < 0):
+        raise ValueError('Invalid inventory item details')
+    item = LineItem(item_name=item_name.strip(), unit=unit.strip(), unit_price=standard_selling_price)
+    with (db or get_db()).transaction(merchant_id) as conn:
+        _merchant(conn, merchant_id, lock=True)
+        try:
+            row = resolve_item(conn, merchant_id, item, 'stock_added', create=True)
+        except rules._Hold as exc:
+            raise rules.HeldForReviewError(exc.reasons) from exc
+        return {'product_id': str(row['id']), 'variant_id': str(row['variant_id']), 'unit': row['unit']}
 
 
 def review_candidate(
@@ -259,8 +303,10 @@ def review_candidate(
                 "UPDATE transaction_candidates SET posting_status=%s WHERE merchant_id=%s AND id=%s",
                 (posting.value, merchant_id, candidate_id),
             )
+            updated = _candidate(conn, merchant_id, candidate_id)
+            _preview(conn, merchant_id, updated)
             return _staged(
-                _candidate(conn, merchant_id, candidate_id),
+                updated,
                 str(old["source_message_id"]),
             )
         row = conn.execute(
@@ -277,6 +323,7 @@ def review_candidate(
                 candidate_id,
             ),
         ).fetchone()
+        _preview(conn, merchant_id, row)
         return _staged(row, str(row["source_message_id"]))
 
 
@@ -685,6 +732,8 @@ def cancel_candidate(
                 merchant_id=merchant_id,
                 posting_status="CANCELLED",
             )
+        if row["posting_status"] not in ('PENDING_CONFIRMATION', 'NEEDS_REVIEW'):
+            raise rules.InvalidStateError('Candidate is terminal')
         event = confirmation_request_id or f"cancel:{candidate_id}"
         channel = "DASHBOARD" if str(cancelled_by) == str(merchant["id"]) else "WHATSAPP"
         source = _source(conn, merchant, event, channel, "interactive_button")
@@ -707,6 +756,7 @@ def cancel_candidate(
             "UPDATE transaction_candidates SET posting_status='CANCELLED' WHERE merchant_id=%s AND id=%s",
             (merchant_id, candidate_id),
         )
+        _preview(conn, merchant_id, _candidate(conn, merchant_id, candidate_id))
         return rules.CandidateStatus(
             candidate_id=str(candidate_id),
             merchant_id=merchant_id,

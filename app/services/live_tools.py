@@ -17,7 +17,6 @@ _INVENTORY_TYPES = (TransactionType.STOCK_ADDED, TransactionType.STOCK_ADJUSTMEN
 class LiveTools:
     def __init__(self, merchant_id, conversation_id, emit):
         self.merchant_id, self.conversation_id, self.emit = merchant_id, conversation_id, emit
-        self._inventory_op_seq = 0
         self._current_inventory_op_key: str | None = None
         self._active_inventory_op: dict[str, str] = {}
 
@@ -81,13 +80,9 @@ class LiveTools:
 
         Args:
             candidate_json: JSON matching SpeakSphere's transaction candidate schema.
-            operation_id: Optional stable operation ID to revise an in-progress inventory adjustment.
+            operation_id: Stable ID for this transaction across clarification turns; use a new ID for an unrelated transaction.
         """
         return await self._stage(candidate_json, tool_context, 'propose_transaction', operation_id=operation_id)
-
-    def _next_inventory_op_key(self) -> str:
-        self._inventory_op_seq += 1
-        return f'inv:{self._inventory_op_seq}'
 
     def _conversation_inventory_op_key(self) -> str:
         """Stable default key so repeated tool calls in one live session revise one draft."""
@@ -98,25 +93,26 @@ class LiveTools:
         merchant = AuthenticatedMerchant(self.merchant_id)
         if op_key and op_key in self._active_inventory_op:
             existing_cid = self._active_inventory_op[op_key]
-            try:
-                existing = svc._owned(merchant, existing_cid)
-                if existing.status == 'AWAITING_CONFIRMATION':
-                    tx = candidate.model_copy(deep=True)
-                    tx.needs_clarification = False
-                    tx.requires_review = False
-                    tx.clarification_question = None
-                    tx = BusinessValidator.validate_candidate(tx)
-                    return svc.ledger.replace_reviewed_candidate(
-                        self.merchant_id,
-                        existing_cid,
-                        existing.revision,
-                        tx,
-                        'Voice inventory revision',
-                        svc.clock(),
-                    ), op_key
-            except (ConfirmationError, ValueError, ledger.LedgerError, psycopg.Error):
-                pass
-            op_key = self._next_inventory_op_key()
+            existing = svc._owned(merchant, existing_cid)
+            if existing.status == 'AWAITING_CONFIRMATION' and existing.expires_at > svc.clock():
+                facts = existing.candidate.model_dump()
+                facts.update(candidate.model_dump(exclude_unset=True, exclude_none=True))
+                old_items = {item.item_name.casefold(): item for item in existing.candidate.items}
+                if candidate.items:
+                    merged = {name: item.model_dump() for name, item in old_items.items()}
+                    for item in candidate.items:
+                        key = item.item_name.casefold()
+                        merged[key] = {**merged.get(key, {}), **item.model_dump(exclude_unset=True, exclude_none=True)}
+                    facts['items'] = list(merged.values())
+                facts.update(validation_status='ACCEPTED', requires_review=False, validation_warnings=[],
+                             missing_fields=[], needs_clarification=candidate.needs_clarification,
+                             clarification_question=candidate.clarification_question)
+                tx = BusinessValidator.validate_candidate(TransactionCandidate.model_validate(facts))
+                return svc.ledger.replace_reviewed_candidate(
+                    self.merchant_id, existing_cid, existing.revision, tx,
+                    'Voice transaction clarification', svc.clock(),
+                ), op_key
+            return existing, op_key
 
         source_id = f'voice:{self.conversation_id}:{op_key}' if op_key else fallback_source_id
         row = svc.stage(merchant, source_id, 0, candidate)
@@ -131,7 +127,7 @@ class LiveTools:
         started = perf_counter()
         await self.emit({'type': 'tool_trace', 'tool': tool_name, 'phase': 'started'})
         try:
-            candidate = BusinessValidator.validate_candidate(TransactionCandidate.model_validate_json(candidate_json))
+            candidate = TransactionCandidate.model_validate_json(candidate_json)
             if candidate.transaction_type.value in ('unknown', 'query') or candidate.validation_status == 'REJECTED':
                 return {'status': 'invalid', 'message': 'Ask the merchant to clarify the transaction'}
 
@@ -148,24 +144,29 @@ class LiveTools:
                 candidate.subtotal = None
                 candidate.tax_amount = None
                 candidate.discount_amount = None
-                if operation_id and operation_id.strip():
-                    op_key = f'inv:{operation_id.strip()}'
-                elif self._current_inventory_op_key:
-                    op_key = self._current_inventory_op_key
-                else:
-                    op_key = self._conversation_inventory_op_key()
-            else:
-                op_key = None
-
+            op_key = (operation_id.strip()
+                      if operation_id and operation_id.strip() else
+                      self._current_inventory_op_key or self._conversation_inventory_op_key())
+            if candidate.transaction_type == TransactionType.SALE:
+                from app.services.postgres_ledger import missing_sale_items
+                missing = await run_in_threadpool(missing_sale_items, self.merchant_id, candidate)
+                if missing:
+                    return {'status': 'NEW_ITEM_REQUIRED', 'items': missing,
+                            'message': 'This item is not in your inventory yet. I am creating a new inventory item for it. Ask for canonical name, unit and standard selling price first, then call create_inventory_item. Do not ask sale or payment details yet.'}
             fallback_source_id = f'voice:{self.conversation_id}:{tool_context.function_call_id}'
             row, used_op_key = await run_in_threadpool(
                 self._stage_or_revise_sync, candidate, op_key, fallback_source_id
             )
+            pending = row.status == 'AWAITING_CONFIRMATION'
+            tool_context.state['active_candidate_id'] = row.candidate_id if pending else None
+            tool_context.state['active_operation_id'] = used_op_key if pending else None
             result = {
                 'type': 'candidate.updated',
                 'candidate_id': row.candidate_id,
                 'revision': str(row.revision),
-                'status': row.status,
+                'status': ({'COMMITTED': 'POSTED'}.get(row.status, row.status) if not pending else
+                           'NEEDS_REVIEW' if row.candidate.requires_review or row.candidate.needs_clarification
+                           or row.candidate.validation_status != 'ACCEPTED' else 'PENDING_CONFIRMATION'),
                 'operation_id': used_op_key,
                 'candidate': row.candidate.model_dump(mode='json'),
             }
@@ -183,9 +184,18 @@ class LiveTools:
                 'duration_ms': round((perf_counter() - started) * 1000, 2),
             })
             return result
-        except (ValueError, ledger.LedgerError, psycopg.Error):
+        except (ConfirmationError, ValueError, ledger.LedgerError, psycopg.Error):
             await self.emit({'type': 'tool_trace', 'tool': tool_name, 'phase': 'rejected'})
             return {'status': 'invalid', 'message': 'Proposal needs clarification or review'}
+
+    async def create_inventory_item(self, item_name: str, unit: str, standard_selling_price: float) -> dict:
+        """Create an unlisted inventory item at zero stock using merchant-supplied name, unit and standard selling price. Never records a sale or stock movement."""
+        from app.services.postgres_ledger import create_inventory_item
+        try:
+            result = await run_in_threadpool(create_inventory_item, self.merchant_id, item_name, unit, standard_selling_price)
+            return {'status': 'ITEM_READY', **result}
+        except (ValueError, ledger.LedgerError, psycopg.Error):
+            return {'status': 'invalid', 'message': 'Ask for a valid item name, unit and nonnegative standard selling price'}
 
     async def inventory(self) -> dict:
         """Read this authenticated merchant's current inventory; never modifies it."""

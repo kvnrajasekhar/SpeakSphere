@@ -1,11 +1,14 @@
 from enum import Enum
 from pathlib import Path
 from typing import Any, List, Optional, Union
+import logging
 from google.genai import types
 from app.schemas.transaction import ExtractionResponse, TransactionCandidate
 from app.utils.client import INTERACTIVE_MODEL_HTTP_OPTIONS, get_genai_client
 from app.utils.media import detect_mime_type, detect_mime_type_from_bytes
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 class ExtractionVersion(str, Enum):
     CURRENT = "1.1"
@@ -135,17 +138,22 @@ class InterpreterService:
                 contents=contents,
                 config=config,
             )
-        except Exception:
+        except Exception as exc:
+            logger.warning('Gemini extraction failed model=%s provider_code=%s exception_type=%s',
+                           self.model_name, getattr(exc, 'code', None), type(exc).__name__)
             fallback = settings.FALLBACK_MODEL
             if self.model_name == fallback:
                 fallback = settings.DEFAULT_MODEL
             if self.model_name == fallback:
                 raise
-            response = self.client.models.generate_content(
-                model=fallback,
-                contents=contents,
-                config=config,
-            )
+            try:
+                response = self.client.models.generate_content(
+                    model=fallback, contents=contents, config=config,
+                )
+            except Exception as exc:
+                logger.warning('Gemini extraction failed model=%s provider_code=%s exception_type=%s',
+                               fallback, getattr(exc, 'code', None), type(exc).__name__)
+                raise
 
         raw_json_str = response.text or "{}"
         return GeminiExtraction.model_validate_json(raw_json_str)

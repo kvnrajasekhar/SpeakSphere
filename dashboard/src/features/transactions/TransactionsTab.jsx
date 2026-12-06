@@ -33,7 +33,7 @@ export default function TransactionsTab({
   const [pdfMessage, setPdfMessage] = useState('');
 
   const pendingDrafts = candidates.filter(
-    (c) => c.posting_status !== 'POSTED' && c.posting_status !== 'CANCELLED'
+    (c) => ['PENDING_CONFIRMATION', 'NEEDS_REVIEW'].includes(c.posting_status)
   );
 
   const approvalRequiredDrafts = pendingDrafts.filter((c) => {

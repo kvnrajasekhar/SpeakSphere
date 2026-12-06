@@ -118,7 +118,7 @@ def test_live_tool_and_socket_post_once_in_real_postgres(account, monkeypatch):
         tools = LiveTools(mid, 'live-sql-test', emit)
         return await tools.propose_transaction(TransactionCandidate(transaction_type='stock_added',
             validation_status='ACCEPTED', items=[dict(item_name='Live Shirt', quantity=2, unit='pieces')]).model_dump_json(),
-            SimpleNamespace(function_call_id=call))
+            SimpleNamespace(function_call_id=call, state={}), operation_id=call)
     proposed = asyncio.run(stage('proposal'))
     assert proposed['type'] == 'candidate.updated'
     assert ledger.get_inventory(mid, db=db) == []

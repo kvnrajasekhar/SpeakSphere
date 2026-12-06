@@ -46,7 +46,7 @@ async def live_voice(ws: WebSocket, identity: SessionIdentity = Depends(dashboar
     output = asyncio.Queue(maxsize=32)
     telemetry = TurnTelemetry()
     async def emit(event, audio=None):
-        if event.get('type') in ('candidate.result','candidate.validation','reversal.updated'):
+        if event.get('type') in ('candidate.updated','candidate.result','candidate.validation','reversal.updated'):
             from app.services.projection_dispatcher import dispatcher
             dispatcher.wake(identity.merchant_id)
         if event.get('type') == 'tool_trace':
@@ -69,7 +69,10 @@ async def live_voice(ws: WebSocket, identity: SessionIdentity = Depends(dashboar
         async def upstream():
             total = 0
             while True:
-                message = await asyncio.wait_for(ws.receive(), timeout=IDLE_SECONDS)
+                try:
+                    message = await asyncio.wait_for(ws.receive(), timeout=IDLE_SECONDS)
+                except TimeoutError:
+                    return 'idle'
                 if message['type'] == 'websocket.disconnect':
                     return
                 audio = message.get('bytes')
@@ -163,7 +166,9 @@ async def live_voice(ws: WebSocket, identity: SessionIdentity = Depends(dashboar
         tasks = [asyncio.create_task(fn()) for fn in (upstream, downstream, writer)]
         done, _ = await asyncio.wait(tasks, timeout=MAX_SESSION_SECONDS, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
-            task.result()
+            if task.result() == 'idle':
+                terminal_event = {'type': 'session.expired', 'retryable': True,
+                                  'recovery_url': '/api/v1/workflow/recovery'}
         if not done:
             terminal_event = {'type':'session.expired','retryable':True,
                               'recovery_url':'/api/v1/workflow/recovery'}

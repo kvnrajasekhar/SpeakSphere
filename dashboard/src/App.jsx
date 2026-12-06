@@ -78,6 +78,19 @@ export default function App() {
 
   // Stable request_id per (candidate_id, revision) for idempotent commit retries
   const commitIntentIdsRef = useRef(new Map());
+  const candidateActionsRef = useRef(new Map());
+  const [candidateActions, setCandidateActions] = useState(new Map());
+  const lockCandidate = (id) => {
+    if (candidateActionsRef.current.has(id)) return false;
+    candidateActionsRef.current.set(id, 'submitting');
+    setCandidateActions(new Map(candidateActionsRef.current));
+    return true;
+  };
+  const finishCandidate = (id, status) => {
+    if (status) candidateActionsRef.current.set(id, status);
+    else candidateActionsRef.current.delete(id);
+    setCandidateActions(new Map(candidateActionsRef.current));
+  };
 
   const MERCHANT_ID = session?.merchant_id || '';
   const activeLanguage = normalizeLaunchLanguage(
@@ -132,7 +145,10 @@ export default function App() {
       if (inv) setInventory(inv);
       if (part) setParties(part);
       if (txns) setTransactions(txns);
-      if (cands) setCandidates(cands);
+      if (cands) setCandidates(cands.map((c) => {
+        const status = candidateActionsRef.current.get(c.candidate_id);
+        return ['POSTED', 'CANCELLED'].includes(status) ? { ...c, posting_status: status } : c;
+      }));
     } finally {
       setRefreshing(false);
     }
@@ -160,7 +176,8 @@ export default function App() {
           candidate_id: event.candidate_id,
           revision: event.revision,
           snapshot_sha256: event.revision,
-          posting_status: event.status,
+          posting_status: ['POSTED', 'CANCELLED'].includes(candidateActionsRef.current.get(event.candidate_id))
+            ? candidateActionsRef.current.get(event.candidate_id) : event.status,
           extracted_snapshot: event.candidate,
           validation_status: event.candidate?.validation_status,
           validation_warnings: event.candidate?.validation_warnings,
@@ -293,6 +310,7 @@ export default function App() {
   };
 
   const handleConfirmSale = async (candidate) => {
+    if (!lockCandidate(candidate.candidateId)) return;
     const requestId = getStableRequestId(candidate.candidateId, candidate.revision);
     try {
       let result;
@@ -317,6 +335,7 @@ export default function App() {
         result = await confirmCandidate(MERCHANT_ID, candidate.candidateId);
       }
 
+      finishCandidate(candidate.candidateId, 'POSTED');
       const txnId = result.transaction_id || result.txn_id;
       const isInventory = ['stock_added', 'stock_adjustment'].includes(
         candidate.snapshot?.transaction_type
@@ -339,6 +358,7 @@ export default function App() {
           .join(', '),
         totalAmount: isInventory ? null : candidate.snapshot?.total_amount ?? null,
         partyName: candidate.snapshot?.buyer_name || candidate.snapshot?.party_name || '',
+        negativeStock: Object.values(result.inventory_balance || {}).filter((quantity) => Number(quantity) < 0),
       });
       setActionMessage({
         type: 'success',
@@ -348,6 +368,8 @@ export default function App() {
     } catch (e) {
       setActionMessage({ type: 'error', text: e.message });
       await reconcileWorkflowState();
+    } finally {
+      if (candidateActionsRef.current.get(candidate.candidateId) === 'submitting') finishCandidate(candidate.candidateId);
     }
   };
 
@@ -363,8 +385,11 @@ export default function App() {
   };
 
   const handleCancelDraft = async (candidate) => {
+    if (!lockCandidate(candidate.candidateId)) return;
     try {
       await cancelCandidate(MERCHANT_ID, candidate.candidateId);
+      finishCandidate(candidate.candidateId, 'CANCELLED');
+      setCandidates((prev) => prev.map((c) => c.candidate_id === candidate.candidateId ? { ...c, posting_status: 'CANCELLED' } : c));
       setActionMessage({ type: 'info', text: t.review.statusCancelled });
       await fetchDashboardData();
     } catch (e) {
@@ -372,6 +397,8 @@ export default function App() {
       if (e.status === 409) {
         await fetchDashboardData();
       }
+    } finally {
+      if (candidateActionsRef.current.get(candidate.candidateId) === 'submitting') finishCandidate(candidate.candidateId);
     }
   };
 
@@ -473,7 +500,7 @@ export default function App() {
   }
 
   const pendingCount = candidates.filter(
-    (c) => c.posting_status !== 'POSTED' && c.posting_status !== 'CANCELLED'
+    (c) => ['PENDING_CONFIRMATION', 'NEEDS_REVIEW'].includes(c.posting_status)
   ).length;
 
   const isVoiceTab = activeTab === 'voice';
@@ -532,6 +559,7 @@ export default function App() {
         >
           {activeTab === 'voice' && (
             <VoiceWorkspace
+              candidateActions={candidateActions}
               live={live}
               inventory={inventory}
               candidates={candidates}

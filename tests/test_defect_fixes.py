@@ -74,8 +74,8 @@ def test_live_tools_reuses_inventory_candidate_across_turns(monkeypatch):
     tools = LiveTools("m-1", "conv-1", emit)
 
     async def run():
-        ctx1 = SimpleNamespace(function_call_id="fc-1")
-        ctx2 = SimpleNamespace(function_call_id="fc-2")
+        ctx1 = SimpleNamespace(function_call_id="fc-1", state={})
+        ctx2 = SimpleNamespace(function_call_id="fc-2", state={})
         p1 = json.dumps({
             "schema_version": "1.1",
             "transaction_type": "stock_added",
@@ -178,3 +178,75 @@ def test_manual_inventory_adjust_endpoint(dashboard_client, monkeypatch):
     body = res.json()
     assert body["transaction_id"] == "txn-m-1"
     assert body["intent"] == "PRODUCTION_LOG"
+
+
+def test_sale_clarifications_reuse_one_draft_and_preserve_known_item_facts(monkeypatch):
+    from app.services.confirmation import ConfirmationService
+    from tests.confirmation_stub import LedgerStub
+    store = LedgerStub()
+    monkeypatch.setattr('app.services.live_tools.get_confirmation_service', lambda: ConfirmationService(store))
+    monkeypatch.setattr('app.services.postgres_ledger.missing_sale_items', lambda *args: [])
+    events = []
+    async def emit(event):
+        events.append(event)
+    tools = LiveTools('merchant', 'conversation', emit)
+    state = {}
+    async def run():
+        results = []
+        for index, facts in enumerate([
+            {'items': [{'item_name': 'Rice', 'unit': 'kg'}]},
+            {'items': [{'item_name': 'Rice', 'quantity': 2, 'unit_price': 50}]},
+            {'buyer_name': 'Ravi', 'total_amount': 100, 'payments': [{'method': 'cash', 'amount': 100}]},
+        ]):
+            results.append(await tools.resolve_or_stage_item(json.dumps({'transaction_type': 'sale', **facts}),
+                SimpleNamespace(function_call_id=str(index), state=state), operation_id='sale-1'))
+        return results
+    results = asyncio.run(run())
+    assert len({r['candidate_id'] for r in results}) == len(store.rows) == 1
+    assert results[-1]['candidate']['items'][0]['quantity'] == 2
+    assert results[-1]['candidate']['items'][0]['unit'] == 'kg'
+    assert results[-1]['candidate']['buyer_name'] == 'Ravi'
+    assert state['active_candidate_id'] == results[0]['candidate_id']
+    assert store.post_count == 0
+    from dataclasses import replace
+    candidate_id = results[0]['candidate_id']
+    store.rows[candidate_id] = replace(store.rows[candidate_id], status='COMMITTED')
+    replay = asyncio.run(tools.resolve_or_stage_item(
+        json.dumps({'transaction_type': 'sale'}), SimpleNamespace(function_call_id='late-retry', state=state),
+        operation_id=results[-1]['operation_id']))
+    assert replay['status'] == 'POSTED' and len(store.rows) == 1
+    assert state['active_candidate_id'] is None
+
+
+def test_unlisted_sale_requires_inventory_details_before_staging(monkeypatch):
+    monkeypatch.setattr('app.services.postgres_ledger.missing_sale_items', lambda *args: ['Rice'])
+    svc = MagicMock()
+    monkeypatch.setattr('app.services.live_tools.get_confirmation_service', lambda: svc)
+    async def emit(event):
+        pass
+    tools = LiveTools('merchant', 'conversation', emit)
+    result = asyncio.run(tools.resolve_or_stage_item(
+        json.dumps({'transaction_type': 'sale', 'items': [{'item_name': 'Rice'}]}),
+        SimpleNamespace(function_call_id='first', state={})))
+    assert result['status'] == 'NEW_ITEM_REQUIRED'
+    assert 'unit and standard selling price first' in result['message']
+    svc.stage.assert_not_called()
+
+
+def test_clarification_uses_stored_candidate_without_live_session(dashboard_client, monkeypatch):
+    from app.schemas.transaction import ExtractionResponse
+    sign_in(dashboard_client)
+    candidate = TransactionCandidate(transaction_type='stock_added', items=[LineItem(item_name='Rice', quantity=3, unit='kg')])
+    document = {'merchant_id': '00000000-0000-0000-0000-000000000001',
+                'posting_status': 'NEEDS_REVIEW', 'snapshot_sha256': 'a' * 64,
+                'extracted_snapshot': candidate.model_dump(mode='json')}
+    monkeypatch.setattr(dashboard_endpoints.ledger, 'get_candidate_record', lambda *args: document)
+    monkeypatch.setattr('app.services.interpreter.InterpreterService.interpret',
+                        lambda *args, **kwargs: ExtractionResponse(transactions=[candidate]))
+    review = MagicMock(return_value=SimpleNamespace(candidate_id='candidate-1', posting_status='PENDING_CONFIRMATION'))
+    monkeypatch.setattr(dashboard_endpoints.ledger, 'review_candidate', review)
+    response = dashboard_client.post('/api/v1/dashboard/candidates/candidate-1/clarify',
+                                     json={'answer': 'three kg', 'revision': 'a' * 64})
+    assert response.status_code == 200, response.text
+    assert response.json()['candidate']['items'][0]['quantity'] == 3
+    assert review.call_args.kwargs['expected_snapshot_sha256'] == 'a' * 64

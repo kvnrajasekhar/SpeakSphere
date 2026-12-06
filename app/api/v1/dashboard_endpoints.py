@@ -256,7 +256,8 @@ def clarify_candidate(candidate_id: str, reply: ClarificationReply,
     if document["snapshot_sha256"] != reply.revision:
         raise HTTPException(409, "Candidate revision changed. Refresh before replying.")
     current = TransactionCandidate.model_validate(document["extracted_snapshot"])
-    facts = current.model_dump_json(exclude={"validation_status", "validation_warnings", "requires_review"})
+    facts = current.model_dump_json(exclude={"validation_status", "validation_warnings", "requires_review",
+                                           "missing_fields", "needs_clarification", "clarification_question"})
     prompt = (f"Update the same transaction with the merchant's reply. Retain known facts. "
               f"Ask for any remaining missing price or payment details in the merchant's language and script. "
               f"Use Latin transcription for party names and English product names for catalog lookup. "
@@ -281,6 +282,7 @@ def clarify_candidate(candidate_id: str, reply: ClarificationReply,
         "posting_status": result.posting_status,
         "revision": updated.get("snapshot_sha256"),
         "question": corrected.clarification_question,
+        "candidate": updated["extracted_snapshot"],
     }
 
 
