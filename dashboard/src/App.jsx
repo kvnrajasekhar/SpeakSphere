@@ -324,8 +324,8 @@ export default function App() {
         form.get('password') || ''
       );
       setSession(userSession);
-      setOnboardingActive(false);
-      window.history.replaceState(null, '', '/workspace');
+      setOnboardingActive(Boolean(userSession.needs_onboarding));
+      if (!userSession.needs_onboarding) window.history.replaceState(null, '', '/workspace');
     } catch (err) {
       setLoginError(err.message || 'Sign-in failed. Please verify credentials.');
     }
