@@ -1,5 +1,5 @@
 from fastapi import FastAPI, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from contextlib import asynccontextmanager
 from app.core.config import settings
 from app.api.v1 import api_router
@@ -47,6 +47,10 @@ def create_app() -> FastAPI:
     dashboard_dist = Path(__file__).resolve().parent.parent / "dashboard" / "dist"
     if dashboard_dist.exists():
         app.mount("/dashboard", StaticFiles(directory=str(dashboard_dist), html=True), name="dashboard")
+
+        @app.get("/workspace", include_in_schema=False)
+        async def workspace_entry():
+            return FileResponse(dashboard_dist / "index.html")
 
     # Start the dashboard sign-in journey.
     @app.get("/", include_in_schema=False)

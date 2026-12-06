@@ -42,7 +42,7 @@ export default function LoginView({
   }, [googleClientId, onGoogleLogin, copy.locale, retry]);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5" data-demo-expanded={showDemoForm}>
       {googleClientId ? (
         <div
           ref={container}
@@ -80,7 +80,7 @@ export default function LoginView({
             <button
               type="button"
               onClick={() => setShowDemoForm(true)}
-              className="min-h-[44px] px-4 py-2 rounded-lg border border-stoneBorder bg-surface text-base font-medium text-ink hover:bg-surfaceHover"
+              className="ob-judge-demo min-h-[48px] px-4 py-2 rounded-lg border border-stoneBorder bg-surface text-base font-medium text-ink"
             >
               {copy.demo}
             </button>

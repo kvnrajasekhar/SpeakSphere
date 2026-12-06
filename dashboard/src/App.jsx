@@ -40,7 +40,7 @@ import MobileSidebar from './components/layout/MobileSidebar';
 import Footer from './components/layout/Footer';
 import AlertBanner from './components/common/AlertBanner';
 import LoadingSpinner from './components/common/LoadingSpinner';
-import OnboardingJourney from './components/auth/OnboardingJourney';
+import OnboardingFlow from './components/onboarding/OnboardingFlow';
 import AccountSettingsView from './components/auth/AccountSettingsView';
 
 import VoiceWorkspace from './features/voice/VoiceWorkspace';
@@ -55,6 +55,7 @@ import { normalizeLaunchLanguage } from './components/auth/onboardingCopy';
 
 export default function App() {
   const [session, setSession] = useState(null);
+  const [onboardingActive, setOnboardingActive] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [googleClientId, setGoogleClientId] = useState('');
   const [developmentLoginEnabled, setDevelopmentLoginEnabled] = useState(false);
@@ -118,7 +119,13 @@ export default function App() {
   useEffect(() => {
     fetchSession()
       .then((data) => {
-        if (data) setSession(data);
+        if (data) {
+          setSession(data);
+          if (!data.needs_onboarding) {
+            window.history.replaceState(null, '', '/workspace');
+            return;
+          }
+        }
         return fetchOnboarding().then(setOnboarding);
       })
       .catch(() => setStartupError(true))
@@ -278,28 +285,32 @@ export default function App() {
   }, [fetchDashboardData, reconcileWorkflowState, t.review.statusNeedsReview, t.review.statusSaved]);
 
   const live = useLiveVoice({
-    enabled: Boolean(session && !session.needs_onboarding && MERCHANT_ID),
+    enabled: Boolean(session && !session.needs_onboarding && MERCHANT_ID && !onboardingActive),
     onCandidateEvent: handleCandidateEvent,
     onCandidateResult: handleCandidateResult,
     onRecoveryNeeded: reconcileWorkflowState,
   });
 
   useEffect(() => {
-    if (!session || session.needs_onboarding || !MERCHANT_ID) return;
+    if (!session || session.needs_onboarding || !MERCHANT_ID || onboardingActive) return;
     fetchDashboardData(MERCHANT_ID);
     const interval = setInterval(() => fetchDashboardData(MERCHANT_ID), 12000);
     return () => clearInterval(interval);
-  }, [session, MERCHANT_ID, fetchDashboardData]);
+  }, [session, MERCHANT_ID, fetchDashboardData, onboardingActive]);
 
   const handleGoogleLogin = async (credential) => {
     try {
       setLoginError('');
       const userSession = await loginWithGoogle(credential);
       const progress = await fetchOnboarding();
+      setOnboardingActive(Boolean(userSession.needs_onboarding));
       setSession(userSession);
       setOnboarding(progress);
+      if (!userSession.needs_onboarding) window.history.replaceState(null, '', '/workspace');
+      return userSession;
     } catch (err) {
       setLoginError(err.message || 'Google sign-in failed');
+      throw err;
     }
   };
 
@@ -313,6 +324,8 @@ export default function App() {
         form.get('password') || ''
       );
       setSession(userSession);
+      setOnboardingActive(false);
+      window.history.replaceState(null, '', '/workspace');
     } catch (err) {
       setLoginError(err.message || 'Sign-in failed. Please verify credentials.');
     }
@@ -346,6 +359,7 @@ export default function App() {
       return;
     }
     setSession(null);
+    setOnboardingActive(false);
     setOnboarding(null);
     try {
       setOnboarding(await fetchOnboarding());
@@ -522,7 +536,7 @@ export default function App() {
     }
   };
 
-  if (loading || (!onboarding && !startupError)) {
+  if (loading || (!onboarding && !startupError && (!session || session.needs_onboarding))) {
     return (
       <main className="min-h-screen bg-canvas text-ink grid place-items-center p-6">
         <LoadingSpinner size="lg" text="SpeakSphere…" />
@@ -544,12 +558,23 @@ export default function App() {
     );
   }
 
-  if (!session || session.needs_onboarding) {
+  if (!session || session.needs_onboarding || onboardingActive) {
     return (
-      <OnboardingJourney
+      <OnboardingFlow
         progress={onboarding}
         session={session}
         onSave={handleOnboardingStep}
+        onPersistProfile={async (profile) => {
+          const updated = await onboardUser(profile);
+          setOnboardingActive(true);
+          setSession(updated);
+          return updated;
+        }}
+        onComplete={() => {
+          setOnboardingActive(false);
+          window.history.replaceState(null, '', '/workspace');
+          setActiveTab('voice');
+        }}
         onCancel={handleLogout}
         onGoogleLogin={handleGoogleLogin}
         googleClientId={googleClientId}

@@ -59,3 +59,9 @@ dashboard/.env.local
 htmlcov/
 TASK_LOG.md
 output/
+
+# Local visual verification artifacts
+.impeccable/review/
+.taste-skill/
+.hallmark/
+.impeccable
