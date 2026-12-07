@@ -33,6 +33,7 @@ def test_stock_adjustment_maps_to_production_log_without_invoice():
 
 
 def test_live_tools_reuses_inventory_candidate_across_turns(monkeypatch):
+    monkeypatch.setattr('app.services.postgres_ledger.catalog_preflight', lambda m, c: (c, []))
     events = []
 
     async def emit(ev):
@@ -147,6 +148,7 @@ def test_clarify_returns_409_for_terminal_and_stale_candidate(dashboard_client, 
 
 
 def test_manual_inventory_adjust_endpoint(dashboard_client, monkeypatch):
+    monkeypatch.setattr(dashboard_endpoints.ledger, 'catalog_preflight', lambda m, c: (c, []))
     sign_in(dashboard_client)
     svc = MagicMock()
     svc.stage.return_value = StoredCandidate(
@@ -181,6 +183,7 @@ def test_manual_inventory_adjust_endpoint(dashboard_client, monkeypatch):
 
 
 def test_sale_clarifications_reuse_one_draft_and_preserve_known_item_facts(monkeypatch):
+    monkeypatch.setattr('app.services.postgres_ledger.catalog_preflight', lambda m, c: (c, []))
     from app.services.confirmation import ConfirmationService
     from tests.confirmation_stub import LedgerStub
     store = LedgerStub()

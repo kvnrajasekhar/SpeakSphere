@@ -19,6 +19,9 @@ class PaymentStatus(str, Enum):
     UNKNOWN = "unknown"
 
 class LineItem(BaseModel):
+    default_unit_price: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False, description="Default selling price for a new inventory item/brand; separate from purchase cost")
+    unit_cost: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    reorder_level: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
     variant_id: Optional[str] = Field(default=None, pattern=r'^[0-9a-fA-F-]{36}$')
     variant_label: Optional[str] = Field(default=None, max_length=150)
     billed_unit_price: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)

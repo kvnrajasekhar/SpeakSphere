@@ -169,6 +169,8 @@ def stage_candidate(
                 tx.validation_status = "NEEDS_REVIEW"
                 tx.requires_review = True
                 tx.validation_warnings.extend(exc.reasons)
+                tx.clarification_question = str(exc)
+                tx.needs_clarification = True
                 posting = PostingStatus.NEEDS_REVIEW
         if tx.schema_version != "1.1":
             raise rules.ValidationFailedError(["Schema 1.1 is required"])
@@ -197,8 +199,11 @@ def stage_candidate(
 
 def get_candidate_record(merchant_id, candidate_id, *, db=None):
     with (db or get_db()).transaction(merchant_id) as conn:
-        _merchant(conn, merchant_id)
-        return _candidate_record(_candidate(conn, merchant_id, candidate_id))
+        merchant = _merchant(conn, merchant_id)
+        record = _candidate_record(_candidate(conn, merchant_id, candidate_id))
+        if record['posting_status'] == 'PENDING_CONFIRMATION' and record['extracted_snapshot'].get('transaction_type') in ('sale', 'stock_added', 'stock_adjustment'):
+            record['stock_warnings'] = stock_warnings(conn, merchant, TransactionCandidate.model_validate(record['extracted_snapshot']))
+        return record
 
 
 def confirmation_holds(merchant_id, candidate_id, *, db=None, now=None):
@@ -223,48 +228,104 @@ def confirmation_holds(merchant_id, candidate_id, *, db=None, now=None):
 
 def list_candidates(merchant_id, *, db=None):
     with (db or get_db()).transaction(merchant_id) as conn:
-        _merchant(conn, merchant_id)
+        merchant = _merchant(conn, merchant_id)
         rows = conn.execute(
             """SELECT * FROM transaction_candidates WHERE merchant_id=%s
             AND posting_status IN ('PENDING_CONFIRMATION','NEEDS_REVIEW') AND expires_at>now()
             ORDER BY created_at DESC LIMIT 30""",
             (merchant_id,),
         ).fetchall()
-        return [_candidate_record(r) for r in rows]
+        result = []
+        for row in rows:
+            record = _candidate_record(row)
+            if row['posting_status'] == 'PENDING_CONFIRMATION' and row['extracted_snapshot'].get('transaction_type') in ('sale', 'stock_added', 'stock_adjustment'):
+                record['stock_warnings'] = stock_warnings(conn, merchant, TransactionCandidate.model_validate(row['extracted_snapshot']))
+            result.append(record)
+        return result
 
 
 def missing_sale_items(merchant_id, candidate, *, db=None):
-    from app.services.catalog_resolution import resolve_item
+    from app.services.catalog_resolution import CatalogClarification, resolve_item
     missing = []
     with (db or get_db()).transaction(merchant_id) as conn:
         _merchant(conn, merchant_id)
         for item in candidate.items:
-            # Resolve without writing even when the spoken unit is still missing.
-            probe = item.model_copy(update={'unit': item.unit or 'pieces'})
             try:
-                row = resolve_item(conn, merchant_id, probe, 'sale')
+                row = resolve_item(conn, merchant_id, item, 'sale')
+            except CatalogClarification as exc:
+                if exc.status == 'ITEM_DETAILS_REQUIRED' and not item.unit:
+                    missing.append(item.item_name)
+                    continue
+                raise
             except rules._Hold as exc:
+                if hasattr(exc, 'status'):
+                    raise
                 raise rules.HeldForReviewError(exc.reasons) from exc
             if row['proposed']:
                 missing.append(item.item_name)
     return missing
 
 
-def create_inventory_item(merchant_id, item_name, unit, standard_selling_price, *, db=None):
-    from math import isfinite
+def create_inventory_item(merchant_id, item_name, unit, standard_selling_price, *,
+                          variant_label=None, unit_cost=None, reorder_level=0, db=None):
     from app.schemas.transaction import LineItem
     from app.services.catalog_resolution import resolve_item
-    if (not item_name.strip() or len(item_name) > 150 or not unit.strip() or len(unit) > 32
-            or not isfinite(standard_selling_price) or standard_selling_price < 0):
+    if not item_name.strip() or len(item_name) > 150 or not unit.strip() or len(unit) > 32:
         raise ValueError('Invalid inventory item details')
-    item = LineItem(item_name=item_name.strip(), unit=unit.strip(), unit_price=standard_selling_price)
+    item = LineItem(item_name=item_name.strip(), unit=unit.strip(), default_unit_price=standard_selling_price,
+                    variant_label=variant_label, unit_cost=unit_cost, reorder_level=reorder_level)
+    if item.default_unit_price is None:
+        raise ValueError('Default selling price is required')
     with (db or get_db()).transaction(merchant_id) as conn:
         _merchant(conn, merchant_id, lock=True)
         try:
             row = resolve_item(conn, merchant_id, item, 'stock_added', create=True)
         except rules._Hold as exc:
             raise rules.HeldForReviewError(exc.reasons) from exc
-        return {'product_id': str(row['id']), 'variant_id': str(row['variant_id']), 'unit': row['unit']}
+        return {'product_id': str(row['id']), 'variant_id': str(row['variant_id']), 'unit': row['unit'],
+                'variant_label': row['label'], 'default_unit_price': str(row['default_unit_price'])}
+
+
+def catalog_preflight(merchant_id, candidate, *, db=None):
+    from app.services.catalog_resolution import bind_catalog
+    with (db or get_db()).transaction(merchant_id) as conn:
+        merchant = _merchant(conn, merchant_id)
+        bound = bind_catalog(conn, merchant_id, candidate)
+        return bound, stock_warnings(conn, merchant, bound)
+
+
+def stock_warnings(conn, merchant, snapshot):
+    if snapshot.transaction_type.value not in ('sale', 'stock_added', 'stock_adjustment'):
+        return []
+    from app.services.catalog_resolution import resolve_item
+    grouped = {}
+    for item in snapshot.items:
+        if item.quantity is None:
+            continue
+        product = resolve_item(conn, str(merchant['id']), item, snapshot.transaction_type.value)
+        key = str(product['variant_id'])
+        if key not in grouped:
+            row = conn.execute('''SELECT quantity_on_hand FROM variant_inventory_balances
+                WHERE merchant_id=%s AND variant_id=%s''', (merchant['id'], key)).fetchone()
+            grouped[key] = {'item_name': product['product_name'], 'variant_id': key,
+                'variant_label': product['label'], 'unit': product['unit'],
+                'available': row['quantity_on_hand'] if row else Decimal(0),
+                'requested': Decimal(0), 'reorder_level': product['reorder_level']}
+        grouped[key]['requested'] += rules.to_qty(item.quantity)
+    warnings = []
+    for row in grouped.values():
+        is_sale = snapshot.transaction_type.value == 'sale'
+        row['projected'] = row['available'] - row['requested'] if is_sale else row['available'] + row['requested']
+        row['shortfall'] = max(Decimal(0), row['requested'] - row['available']) if is_sale else Decimal(0)
+        if row['shortfall'] > 0 or row['projected'] <= row['reorder_level']:
+            row['code'] = 'INSUFFICIENT_STOCK' if row['shortfall'] > 0 else 'REORDER_LEVEL'
+            row['blocked'] = row['shortfall'] > 0 and merchant['stock_policy'] != 'WARN_ALLOW'
+            row['message'] = (f"{row['item_name']} ({row['variant_label']}): available {row['available']} {row['unit']}, "
+                f"requested {row['requested']}, shortage {row['shortfall']}." if row['shortfall'] > 0 else
+                f"{row['item_name']} ({row['variant_label']}): projected stock {row['projected']} {row['unit']} "
+                f"is at or below reorder level {row['reorder_level']}.")
+            warnings.append(row)
+    return warnings
 
 
 def review_candidate(
@@ -544,7 +605,7 @@ def _confirm_and_commit(
                     p["id"],
                     p["variant_id"],
                     line.item_name,
-                    line.quantity,
+                    abs(line.quantity),
                     line.unit or p["unit"],
                     line.unit_price,
                 ),
@@ -558,7 +619,7 @@ def _confirm_and_commit(
                     tid,
                     next(p["id"] for p in products.values() if str(p["variant_id"]) == pid),
                     pid,
-                    "SALE_DEDUCT" if plan.kind == "sale" else "PRODUCTION_ADD",
+                    "SALE_DEDUCT" if plan.kind == "sale" else "ADJUSTMENT" if snap.transaction_type.value == "stock_adjustment" else "PRODUCTION_ADD",
                     delta,
                 ),
             )
@@ -847,27 +908,34 @@ def list_transactions(merchant_id, *, intent=None, limit=25, db=None):
         return [_transaction_read(conn, merchant_id, r) for r in rows]
 
 
+def _inventory_row(row):
+    from hashlib import sha256
+    import json
+    from app.services.catalog_resolution import variant_label
+    fields = dict(sku_id=str(row['product_id']), variant_id=str(row['id']),
+        item_name=row['product_name'], variant_label=variant_label(row), unit=row['unit'],
+        current_stock=row['quantity_on_hand'], default_unit_price=row['default_unit_price'],
+        unit_cost=row['unit_cost'], reorder_level=row['reorder_level'])
+    revision = sha256(json.dumps(fields, sort_keys=True, default=str).encode()).hexdigest()
+    return rules.InventoryStock(**fields, revision=revision,
+        below_reorder_level=row['quantity_on_hand'] <= row['reorder_level'])
+
+
+def _inventory_rows(conn, merchant_id, variant_id=None):
+    return conn.execute('''SELECT v.*,p.product_name,b.quantity_on_hand
+        FROM product_variants v JOIN products p ON p.merchant_id=v.merchant_id AND p.id=v.product_id
+        JOIN variant_inventory_balances b ON b.merchant_id=v.merchant_id AND b.variant_id=v.id
+        WHERE v.merchant_id=%s AND v.is_active AND p.is_active
+        AND (v.default_unit_price IS NOT NULL OR b.quantity_on_hand<>0)
+        AND (%s::uuid IS NULL OR v.id=%s::uuid) ORDER BY p.product_name,v.label''',
+        (merchant_id, variant_id, variant_id)).fetchall()
+
+
 def get_inventory(merchant_id, sku_id=None, *, db=None):
     with (db or get_db()).transaction(merchant_id) as conn:
         _merchant(conn, merchant_id)
-        rows = conn.execute(
-            """SELECT p.*,b.quantity_on_hand FROM products p JOIN inventory_balances b
-            ON b.merchant_id=p.merchant_id AND b.product_id=p.id WHERE p.merchant_id=%s ORDER BY p.id""",
-            (merchant_id,),
-        ).fetchall()
-        return [
-            rules.InventoryStock(
-                sku_id=str(r["id"]),
-                item_name=r["product_name"],
-                unit=r["unit"],
-                current_stock=r["quantity_on_hand"],
-                default_unit_price=r["default_unit_price"] or 0,
-                reorder_level=r["reorder_level"],
-                below_reorder_level=r["quantity_on_hand"] < r["reorder_level"],
-            )
-            for r in rows
-            if sku_id is None or str(r["id"]) == sku_id
-        ]
+        return [_inventory_row(row) for row in _inventory_rows(conn, merchant_id)
+                if sku_id is None or str(row['product_id']) == sku_id or str(row['id']) == sku_id]
 
 
 def list_parties(merchant_id, *, db=None):

@@ -10,7 +10,7 @@ from app.services.catalog_resolution import choose_variant
 
 def sale(price=460, quantity=2):
     return TransactionCandidate(transaction_type='sale', validation_status='ACCEPTED',
-        items=[dict(item_name='Cotton Shirt', quantity=quantity, unit='pieces', unit_price=price, line_total=price*quantity)],
+        items=[dict(item_name='Cotton Shirt', variant_label='Unbranded', quantity=quantity, unit='pieces', unit_price=price, line_total=price*quantity)],
         total_amount=price*quantity, amount_paid=price*quantity, credit_amount=0,
         payments=[dict(method='cash',amount=price*quantity)], payment_status='paid')
 
@@ -48,8 +48,8 @@ def test_new_inventory_item_then_negative_sale_leaves_staging(account):
     _, db, mid, _ = account
     candidate = sale()
     assert ledger.missing_sale_items(mid, candidate, db=db) == ['Cotton Shirt']
-    item = ledger.create_inventory_item(mid, 'Cotton Shirt', 'pieces', 460, db=db)
-    assert ledger.create_inventory_item(mid, 'Cotton Shirt', 'pieces', 460, db=db) == item
+    item = ledger.create_inventory_item(mid, 'Cotton Shirt', 'pieces', 460, variant_label='Unbranded', db=db)
+    assert ledger.create_inventory_item(mid, 'Cotton Shirt', 'pieces', 460, variant_label='Unbranded', db=db) == item
     assert ledger.missing_sale_items(mid, candidate, db=db) == []
     with db.transaction(mid) as conn:
         assert conn.execute('SELECT count(*) AS n FROM transactions').fetchone()['n'] == 0
@@ -109,5 +109,5 @@ def test_no_opening_stock_block_policy_rolls_back_catalog(account):
 def test_price_ambiguity_is_not_arbitrary():
     variants=[{'id':str(uuid4()),'label':str(price),'aliases':[], 'unit':'pieces',
         'default_unit_price':Decimal(price)} for price in ['500','550']]
-    with pytest.raises(ledger.rules._Hold,match='AMBIGUOUS_VARIANT'):
+    with pytest.raises(ledger.rules._Hold,match='Which brand/type'):
         choose_variant(variants,LineItem(item_name='Shirt',unit_price=450,unit='pieces'),'sale')

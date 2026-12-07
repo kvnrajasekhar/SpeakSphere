@@ -17,6 +17,11 @@ from app.core.security import SessionIdentity, dashboard_identity
 from app.services.confirmation import AuthenticatedMerchant, ConfirmationError, handle_confirmation
 from app.services.posting_flow import generate_posting_document
 from uuid import uuid4
+from uuid import UUID
+from pydantic import model_validator
+from app.schemas.inventory import InventoryEdit
+from app.services.catalog_resolution import CatalogClarification
+from app.services import ledger as ledger_rules
 from app.core.observability import unavailable
 
 router = APIRouter(prefix="/dashboard", tags=["Judge & Merchant Dashboard"], dependencies=[Depends(dashboard_identity)])
@@ -186,14 +191,40 @@ class ClarificationReply(BaseModel):
 
 
 class ManualInventoryAdjustmentRequest(BaseModel):
+    model_config = {'extra': 'forbid', 'str_strip_whitespace': True}
     item_name: str = Field(min_length=1, max_length=150)
-    quantity: float = Field(gt=0, allow_inf_nan=False)
+    quantity: float = Field(allow_inf_nan=False)
     unit: str = Field(min_length=1, max_length=32)
     variant_label: Optional[str] = Field(default=None, max_length=150)
+    variant_id: Optional[UUID] = None
+    default_unit_price: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    reorder_level: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
     unit_cost: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
     source: Optional[str] = Field(default=None, max_length=120)
     adjustment_type: Literal["stock_added", "stock_adjustment"] = "stock_added"
     request_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
+
+    @model_validator(mode='after')
+    def quantity_direction(self):
+        if self.quantity == 0 or (self.quantity < 0 and self.adjustment_type != 'stock_adjustment'):
+            raise ValueError('Use stock_adjustment for a non-zero negative correction')
+        return self
+
+
+@router.patch('/inventory/{variant_id}', response_model=ledger_rules.InventoryStock)
+def edit_dashboard_inventory(variant_id: UUID, payload: InventoryEdit,
+                             identity: SessionIdentity = Depends(dashboard_identity)):
+    from app.services.inventory_edit import update_inventory_item
+    try:
+        return update_inventory_item(identity.merchant_id, str(variant_id), payload)
+    except CatalogClarification as exc:
+        raise HTTPException(422, {'message': str(exc), 'code': exc.status, 'choices': exc.choices}) from None
+    except ledger_rules.InventoryNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from None
+    except (ledger.LedgerError, ValueError) as exc:
+        raise HTTPException(409, str(exc)) from None
+    except Exception as exc:
+        raise unavailable(logger, 'dashboard.inventory_edit', exc, 'Inventory update failed') from None
 
 
 @router.post("/inventory/adjust", summary="Manually Add or Adjust Inventory Stock")
@@ -212,14 +243,19 @@ def adjust_dashboard_inventory(
             LineItem(
                 item_name=payload.item_name.strip(),
                 variant_label=payload.variant_label.strip() if payload.variant_label and payload.variant_label.strip() else None,
+                variant_id=str(payload.variant_id) if payload.variant_id else None,
                 quantity=payload.quantity,
                 unit=payload.unit.strip(),
-                unit_price=payload.unit_cost,
+                unit_price=0,
+                unit_cost=payload.unit_cost,
+                default_unit_price=payload.default_unit_price,
+                reorder_level=payload.reorder_level,
             )
         ],
         validation_status="ACCEPTED",
     )
     try:
+        candidate, _ = ledger.catalog_preflight(identity.merchant_id, candidate)
         svc = get_confirmation_service()
         staged = svc.stage(merchant, req_id, 0, candidate)
         result = svc.handle_confirmation(
@@ -230,6 +266,8 @@ def adjust_dashboard_inventory(
             expected_revision=staged.revision,
         )
         return _to_json_compatible(result)
+    except CatalogClarification as exc:
+        raise HTTPException(422, {'message': str(exc), 'code': exc.status, 'choices': exc.choices}) from None
     except ConfirmationError as exc:
         raise HTTPException(409, str(exc)) from exc
     except Exception as exc:

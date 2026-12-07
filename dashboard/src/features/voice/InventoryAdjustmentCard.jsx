@@ -2,51 +2,11 @@ import React, { useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
-  ChevronDown,
   MessageSquare,
   PackagePlus,
   RefreshCw,
 } from 'lucide-react';
 import Badge from '../../components/common/Badge';
-
-export function ReferenceDetails({
-  conversationId,
-  candidateId,
-  revision,
-  requestId,
-  transactionId,
-  invoiceNumber,
-}) {
-  const rows = [
-    ['Conversation ID', conversationId],
-    ['Proposal ID', candidateId],
-    ['Revision', revision],
-    ['Duplicate-protection key', requestId],
-    ['Transaction ID', transactionId],
-    ['Invoice number', invoiceNumber],
-  ].filter(([, val]) => Boolean(val));
-
-  if (rows.length === 0) return null;
-
-  return (
-    <details className="border border-stoneBorder rounded-lg bg-surfaceMuted/60 text-xs text-inkSecondary">
-      <summary className="px-3 py-2 cursor-pointer select-none font-medium text-ink flex items-center justify-between list-none">
-        <span>Reference details</span>
-        <ChevronDown className="w-3.5 h-3.5 text-inkSecondary" aria-hidden="true" />
-      </summary>
-      <dl className="px-3 pb-2.5 pt-1 border-t border-stoneBorder/70 space-y-1">
-        {rows.map(([label, val]) => (
-          <div key={label} className="flex items-center justify-between gap-2">
-            <dt className="text-inkSecondary shrink-0">{label}</dt>
-            <dd className="font-mono text-[11px] text-ink truncate max-w-[220px]" title={String(val)}>
-              {String(val)}
-            </dd>
-          </div>
-        ))}
-      </dl>
-    </details>
-  );
-}
 
 export default function InventoryAdjustmentCard({
   candidateActions = new Map(),
@@ -56,8 +16,6 @@ export default function InventoryAdjustmentCard({
   onSelectCandidate,
   savedReceipt,
   onClearSavedReceipt,
-  conversationId,
-  requestId,
   onConfirm,
   onCancel,
   onClarify,
@@ -86,13 +44,6 @@ export default function InventoryAdjustmentCard({
           </div>
         </div>
 
-        <ReferenceDetails
-          conversationId={conversationId}
-          candidateId={savedReceipt.candidateId}
-          revision={savedReceipt.revision}
-          requestId={savedReceipt.requestId || requestId}
-          transactionId={savedReceipt.transactionId}
-        />
 
         <button
           type="button"
@@ -209,7 +160,7 @@ export default function InventoryAdjustmentCard({
                     )}
                   </td>
                   <td className="px-3 py-2 text-right tabular-nums font-semibold text-ink">
-                    +{it.quantity} {it.unit || ''}
+                    {Number(it.quantity) > 0 ? '+' : ''}{it.quantity} {it.unit || ''}
                   </td>
                 </tr>
               ))}
@@ -217,6 +168,11 @@ export default function InventoryAdjustmentCard({
           </table>
         </div>
       )}
+
+      {active.stockWarnings?.map((warning) => <div key={warning.variant_id} role="status" className="rounded-lg border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-[var(--status-warning)] p-3 text-sm">
+        <strong>{warning.item_name} ({warning.variant_label})</strong>
+        <p>{t.inventory.projected}: {warning.projected} {warning.unit}; {t.inventory.reorderLevel}: {warning.reorder_level}</p>
+      </div>)}
 
       {active.validationWarnings?.length > 0 && (
         <div className="bg-[#FEF3C7] border border-[#FCD34D] text-[#92400E] rounded-lg p-3.5 text-sm flex items-start gap-2.5">
@@ -256,12 +212,6 @@ export default function InventoryAdjustmentCard({
         </form>
       )}
 
-      <ReferenceDetails
-        conversationId={conversationId}
-        candidateId={active.candidateId}
-        revision={active.revision}
-        requestId={requestId}
-      />
 
       <div className="pt-3 border-t border-stoneBorder flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
         <button

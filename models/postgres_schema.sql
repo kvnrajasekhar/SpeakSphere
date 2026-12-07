@@ -104,6 +104,7 @@ CREATE TABLE product_variants (
     unit text NOT NULL CHECK (btrim(unit) <> ''),
     default_unit_price numeric(18,2) CHECK (default_unit_price >= 0),
     unit_cost numeric(18,2) CHECK (unit_cost >= 0),
+    reorder_level numeric(18,3) NOT NULL DEFAULT 0 CHECK (reorder_level >= 0),
     is_active boolean NOT NULL DEFAULT true,
     created_at timestamptz NOT NULL DEFAULT now(),
     FOREIGN KEY (merchant_id,product_id) REFERENCES products(merchant_id,id),
@@ -500,8 +501,8 @@ END $$;
 -- shortcut: product-only writers use DEFAULT; remove after callers send variant_id.
 CREATE FUNCTION create_default_variant() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    INSERT INTO product_variants(merchant_id,product_id,variant_code,label,unit,default_unit_price)
-    VALUES(NEW.merchant_id,NEW.id,'DEFAULT',NEW.product_name,NEW.unit,NEW.default_unit_price);
+    INSERT INTO product_variants(merchant_id,product_id,variant_code,label,unit,default_unit_price,reorder_level)
+    VALUES(NEW.merchant_id,NEW.id,'DEFAULT',NEW.product_name,NEW.unit,NEW.default_unit_price,NEW.reorder_level);
     RETURN NEW;
 END $$;
 CREATE TRIGGER product_default_variant AFTER INSERT ON products

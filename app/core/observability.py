@@ -31,10 +31,10 @@ def unavailable(
     exc: Exception,
     public_message: str = "Processing unavailable",
 ) -> HTTPException:
-    """Build a secret-safe 503 response whose reference matches the server log."""
+    """Keep the trace reference in diagnostics, outside merchant-facing messages."""
     error_id = record_exception(logger, operation, exc)
     return HTTPException(
         status_code=503,
-        detail=f"{public_message}. Reference: {error_id}",
+        detail=public_message,
         headers={"X-SpeakSphere-Error-ID": error_id},
     )

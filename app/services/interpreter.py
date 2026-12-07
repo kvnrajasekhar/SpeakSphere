@@ -62,7 +62,7 @@ RULES:
 15. If input contains audio, provide a clean verbatim transcription in raw_transcript.
 16. Stock / Inventory Input Handling:
     - If the input reports existing stock, opening inventory, stock added, or a stock adjustment (e.g. 'I have one hundred chocolate boxes, 50 pen boxes in my inventory', 'Added 50 boxes to stock'):
-      Set transaction_type="stock_added" (or "stock_adjustment" for corrections). Extract each item with item_name, quantity, and unit (and optional supplier_name/unit_price if cost/source is stated).
+      Set transaction_type="stock_added" (or "stock_adjustment" with signed quantity delta for corrections). Extract item_name, variant_label (brand or Unbranded), quantity and unit. Extract default_unit_price only for stated default SELLING price; unit_cost only for stated purchase cost. Keep these distinct. Extract reorder_level if stated. New items require a default selling price before catalog creation; ask when missing.
       Do NOT invent or require buyer, prices, or payments (leave buyer_name, total_amount, credit_amount, payments null as stock entries do not record revenue or invoices).
       Set needs_clarification=false unless item details are ambiguous.
 17. Exact Compound Numerals:

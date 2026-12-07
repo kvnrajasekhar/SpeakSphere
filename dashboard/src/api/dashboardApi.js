@@ -64,6 +64,15 @@ export async function adjustInventory(payload) {
   }
 }
 
+export async function updateInventory(variantId, payload) {
+  try {
+    const { data } = await apiClient.patch(`/api/v1/dashboard/inventory/${variantId}`, payload);
+    return data;
+  } catch (err) {
+    throw toApiError(err, 'Unable to save inventory details.');
+  }
+}
+
 export async function confirmCandidate(merchantId, candidateId) {
   try {
     const { data } = await apiClient.post('/api/v1/dashboard/candidates/confirm', {

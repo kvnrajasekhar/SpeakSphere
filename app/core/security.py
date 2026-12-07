@@ -476,7 +476,7 @@ def install_security(app):
         session_cookie="speaksphere_session", max_age=settings.DASHBOARD_SESSION_MAX_AGE,
         same_site=same_site, https_only=settings.is_production)
     app.add_middleware(CORSMiddleware, allow_origins=settings.TRUSTED_ORIGINS,
-        allow_credentials=True, allow_methods=["GET", "POST"],
+        allow_credentials=True, allow_methods=["GET", "POST", "PATCH"],
         allow_headers=["Content-Type", "X-CSRF-Token", "Authorization"])
 
     _ERROR_CODES = {
@@ -492,10 +492,12 @@ def install_security(app):
     @app.exception_handler(HTTPException)
     async def http_error(request, exc):
         code = _ERROR_CODES.get(exc.status_code, "HTTP_ERROR")
-        message = str(exc.detail) if exc.detail else "Request failed"
+        detail = exc.detail if exc.detail else "Request failed"
+        message = detail.get("message", "Request failed") if isinstance(detail, dict) else str(detail)
         return JSONResponse(
             status_code=exc.status_code,
-            content={"detail": message, "error": {"code": code, "message": message}},
+            content={"detail": detail, "error": {"code": code, "message": message}},
+            headers=exc.headers,
         )
 
     @app.exception_handler(RequestValidationError)

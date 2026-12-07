@@ -48,7 +48,7 @@ export default function Header({
     <header className="border-b border-stoneBorder bg-surface shrink-0">
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6 py-2 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 lg:gap-4">
         {/* Brand + Business + Status (Mobile top bar matches reference) */}
-        <div className="flex items-center justify-between gap-2 min-w-0">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] lg:flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2 min-w-0">
             {/* Mobile-only Left Sidebar Toggle */}
             <button
@@ -61,17 +61,17 @@ export default function Header({
               <Menu className="w-5 h-5" aria-hidden="true" />
             </button>
 
-            <BrandMark size={30} />
+            <span className="hidden sm:inline-flex"><BrandMark size={30} /></span>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 sm:gap-2">
-                <span className="font-semibold text-sm sm:text-base text-ink tracking-tight whitespace-nowrap">
+                <span className="font-semibold text-sm sm:text-base text-ink tracking-tight truncate min-w-0">
                   {t.appName}
                 </span>
                 <span className="hidden xl:inline text-inkSecondary text-xs">/</span>
                 <span className="hidden xl:inline text-xs font-medium text-inkSecondary whitespace-nowrap">
                   {t.header.workspaceSubtitle}
                 </span>
-                <Badge variant={statusVariant}>{statusLabel}</Badge>
+                <span className="hidden lg:inline-flex"><Badge variant={statusVariant}>{statusLabel}</Badge></span>
               </div>
               <p className="text-xs text-inkSecondary flex items-center gap-1 truncate">
                 <Building2 className="w-3 h-3 shrink-0 text-tealBrand" aria-hidden="true" />
@@ -83,7 +83,7 @@ export default function Header({
           </div>
 
           {/* Mobile-only Right Trigger: Draft & Stock Pill */}
-          <div className="flex lg:hidden items-center gap-1.5 shrink-0">
+          <div className="flex lg:hidden items-center gap-1.5 min-w-0 max-w-[48vw]">
             <button
               type="button"
               onClick={() => {
@@ -96,11 +96,11 @@ export default function Header({
                 onToggleMobileNav?.(false);
               }}
               aria-pressed={activeTab === 'voice' && mobilePreviewOpen}
-              className={`min-h-[40px] px-2.5 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 ss-btn-motion ${
+              className={`min-h-[44px] min-w-0 max-w-full px-2.5 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 ss-btn-motion ${
                 activeTab === 'voice' && mobilePreviewOpen
                   ? 'bg-tealBrand text-white border-tealBrand'
                   : pendingCount > 0
-                  ? 'bg-[#FFF7ED] border-[#FF6845] ring-2 ring-[#FF6845]/60 text-ink'
+                  ? 'bg-[var(--status-warning-bg)] border-coralBrand ring-2 ring-coralBrand/60 text-ink'
                   : 'bg-surface border-stoneBorder text-ink hover:bg-surfaceHover'
               }`}
             >
@@ -110,11 +110,11 @@ export default function Header({
                 }`}
                 aria-hidden="true"
               />
-              <span>{t.voice.draftAndStock}</span>
+              <span className="min-w-0 break-words text-left">{t.voice.draftAndStock}</span>
               <span
                 className={`min-w-[18px] h-[18px] px-1 rounded-full text-[11px] font-bold inline-flex items-center justify-center tabular-nums ${
                   pendingCount > 0
-                    ? 'bg-[#FF6845] text-[#202C2B]'
+                    ? 'bg-coralBrand text-ink'
                     : activeTab === 'voice' && mobilePreviewOpen
                     ? 'bg-white/20 text-white'
                     : 'bg-surfaceMuted text-inkSecondary'
@@ -124,6 +124,10 @@ export default function Header({
               </span>
             </button>
           </div>
+        </div>
+
+        <div className="lg:hidden flex items-center min-w-0" role="status" aria-live="polite">
+          <Badge variant={statusVariant}>{statusLabel}</Badge>
         </div>
 
         {/* Desktop Navigation Tabs (Inline single-bar on lg+) */}
@@ -149,7 +153,7 @@ export default function Header({
                       className={`px-1.5 py-0.5 rounded-full text-xs font-semibold tabular-nums ${
                         isActive
                           ? 'bg-white text-tealBrand'
-                          : 'bg-[#FEF3C7] text-[#92400E]'
+                          : 'bg-[var(--status-warning-bg)] text-[var(--status-warning)]'
                       }`}
                     >
                       {tab.count}
@@ -172,7 +176,7 @@ export default function Header({
             aria-label={t.header.refresh}
           >
             <RefreshCw
-              className={`w-4 h-4 text-tealBrand ${refreshing ? 'animate-spin' : ''}`}
+              className={`w-4 h-4 text-tealBrand ${refreshing ? 'animate-spin motion-reduce:animate-none' : ''}`}
               aria-hidden="true"
             />
             <span className="hidden xl:inline">{t.header.refresh}</span>
@@ -204,7 +208,7 @@ export default function Header({
           <button
             type="button"
             onClick={onLogout}
-            className="min-h-[40px] px-3 py-1.5 rounded-lg border border-stoneBorder bg-surface hover:bg-[#FEF2F2] hover:border-[#FECACA] hover:text-[#B91C1C] text-inkSecondary text-sm font-medium inline-flex items-center gap-1.5 ss-btn-motion"
+            className="min-h-[40px] px-3 py-1.5 rounded-lg border border-stoneBorder bg-surface hover:bg-[var(--status-danger-bg)] hover:border-[var(--status-danger-border)] hover:text-[var(--status-danger)] text-inkSecondary text-sm font-medium inline-flex items-center gap-1.5 ss-btn-motion"
             title={t.header.signOut}
           >
             <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />

@@ -14,6 +14,7 @@ import {
 } from './api/authApi';
 import {
   adjustInventory,
+  updateInventory,
   cancelCandidate,
   clarifyCandidate,
   confirmCandidate,
@@ -249,13 +250,19 @@ export default function App() {
           extracted_snapshot: event.candidate,
           validation_status: event.candidate?.validation_status,
           validation_warnings: event.candidate?.validation_warnings,
+          stock_warnings: event.stock_warnings || [],
         };
         const exists = prev.some((c) => c.candidate_id === event.candidate_id);
         return exists
           ? prev.map((c) => (c.candidate_id === event.candidate_id ? { ...c, ...nextRow } : c))
           : [nextRow, ...prev];
       });
+    } else if (event.type === 'inventory.updated') {
+      setInventory((prev) => prev.map((item) => item.variant_id === event.item.variant_id ? event.item : item));
     } else if (event.type === 'candidate.validation') {
+      setCandidates((prev) => prev.map((row) => row.candidate_id === event.candidate_id
+        && (row.revision || row.snapshot_sha256) === event.revision
+        ? { ...row, stock_warnings: event.stock_warnings || [] } : row));
       setValidationByCandidate((prev) => ({
         ...prev,
         [event.candidate_id]: event,
@@ -393,6 +400,18 @@ export default function App() {
         try {
           const val = await validateCandidateWorkflow(candidate.candidateId, candidate.revision);
           setValidationByCandidate((prev) => ({ ...prev, [candidate.candidateId]: val }));
+          setCandidates((prev) => prev.map((row) => row.candidate_id === candidate.candidateId
+            ? { ...row, stock_warnings: val.stock_warnings || [] } : row));
+          if (val.stock_warnings?.some((warning) => warning.blocked)) {
+            setActionMessage({ type: 'error', text: val.stock_warnings.map((warning) => warning.message).join(' ') });
+            return;
+          }
+          const warningKey = (warnings) => JSON.stringify((warnings || []).map((warning) =>
+            [warning.variant_id, String(warning.available), String(warning.requested), String(warning.projected)]));
+          if (val.stock_warnings?.length && warningKey(val.stock_warnings) !== warningKey(candidate.stockWarnings)) {
+            setActionMessage({ type: 'info', text: val.stock_warnings.map((warning) => warning.message).join(' ') });
+            return;
+          }
           if (val.status === 'REQUIRES_OWNER_APPROVAL') {
             setActionMessage({ type: 'info', text: t.review.policyTitle });
             return;
@@ -716,6 +735,17 @@ export default function App() {
                 await adjustInventory(payload);
                 setActionMessage({ type: 'success', text: 'Inventory updated' });
                 await fetchDashboardData();
+              }}
+              onUpdateInventory={async (variantId, payload) => {
+                try {
+                  const item = await updateInventory(variantId, payload);
+                  await fetchDashboardData();
+                  setActionMessage({ type: 'success', text: 'Inventory details saved' });
+                  return item;
+                } catch (error) {
+                  if (error.status === 409) await fetchDashboardData();
+                  throw error;
+                }
               }}
               language={activeLanguage}
               t={t}

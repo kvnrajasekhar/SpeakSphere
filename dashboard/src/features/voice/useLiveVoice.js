@@ -532,6 +532,7 @@ export default function useLiveVoice({
             break;
           }
           case 'candidate.updated':
+          case 'inventory.updated':
           case 'candidate.validation':
           case 'reversal.updated': {
             callbacksRef.current.onCandidateEvent?.(msg);

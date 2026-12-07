@@ -44,10 +44,12 @@ apiClient.interceptors.response.use(
 
 export function toApiError(error, fallbackMessage = 'Request failed') {
   const detail = error?.response?.data?.detail;
-  const message = typeof detail === 'string' && detail.trim()
+  const message = detail?.message || (typeof detail === 'string' && detail.trim()
     ? detail
-    : error?.message || fallbackMessage;
+    : error?.message || fallbackMessage);
   const wrapped = new Error(message);
+  wrapped.code = detail?.code;
+  wrapped.choices = detail?.choices;
   if (error?.response?.status) {
     wrapped.status = error.response.status;
   }

@@ -9,6 +9,7 @@ from app.schemas.transaction import TransactionCandidate, TransactionType
 from app.services.confirmation import AuthenticatedMerchant, ConfirmationError, get_confirmation_service
 from app.services.persistence import ledger
 from app.services.validator import BusinessValidator
+from app.services.catalog_resolution import CatalogClarification
 
 
 _INVENTORY_TYPES = (TransactionType.STOCK_ADDED, TransactionType.STOCK_ADJUSTMENT)
@@ -115,6 +116,7 @@ class LiveTools:
             return existing, op_key
 
         source_id = f'voice:{self.conversation_id}:{op_key}' if op_key else fallback_source_id
+        candidate = BusinessValidator.validate_candidate(candidate)
         row = svc.stage(merchant, source_id, 0, candidate)
         if op_key:
             self._active_inventory_op[op_key] = row.candidate_id
@@ -153,10 +155,13 @@ class LiveTools:
                 if missing:
                     return {'status': 'NEW_ITEM_REQUIRED', 'items': missing,
                             'message': 'This item is not in your inventory yet. I am creating a new inventory item for it. Ask for canonical name, unit and standard selling price first, then call create_inventory_item. Do not ask sale or payment details yet.'}
+            from app.services.postgres_ledger import catalog_preflight
+            candidate, _ = await run_in_threadpool(catalog_preflight, self.merchant_id, candidate)
             fallback_source_id = f'voice:{self.conversation_id}:{tool_context.function_call_id}'
             row, used_op_key = await run_in_threadpool(
                 self._stage_or_revise_sync, candidate, op_key, fallback_source_id
             )
+            _, warnings = await run_in_threadpool(catalog_preflight, self.merchant_id, row.candidate)
             pending = row.status == 'AWAITING_CONFIRMATION'
             tool_context.state['active_candidate_id'] = row.candidate_id if pending else None
             tool_context.state['active_operation_id'] = used_op_key if pending else None
@@ -169,6 +174,7 @@ class LiveTools:
                            or row.candidate.validation_status != 'ACCEPTED' else 'PENDING_CONFIRMATION'),
                 'operation_id': used_op_key,
                 'candidate': row.candidate.model_dump(mode='json'),
+                'stock_warnings': json.loads(json.dumps(warnings, default=str)),
             }
             await self.emit(result)
             await self.emit({
@@ -184,16 +190,23 @@ class LiveTools:
                 'duration_ms': round((perf_counter() - started) * 1000, 2),
             })
             return result
+        except CatalogClarification as exc:
+            return {'status': exc.status, 'message': str(exc), 'choices': exc.choices}
         except (ConfirmationError, ValueError, ledger.LedgerError, psycopg.Error):
             await self.emit({'type': 'tool_trace', 'tool': tool_name, 'phase': 'rejected'})
             return {'status': 'invalid', 'message': 'Proposal needs clarification or review'}
 
-    async def create_inventory_item(self, item_name: str, unit: str, standard_selling_price: float) -> dict:
+    async def create_inventory_item(self, item_name: str, unit: str, standard_selling_price: float,
+                                    variant_label: str | None = None, unit_cost: float | None = None,
+                                    reorder_level: float = 0) -> dict:
         """Create an unlisted inventory item at zero stock using merchant-supplied name, unit and standard selling price. Never records a sale or stock movement."""
         from app.services.postgres_ledger import create_inventory_item
         try:
-            result = await run_in_threadpool(create_inventory_item, self.merchant_id, item_name, unit, standard_selling_price)
+            result = await run_in_threadpool(create_inventory_item, self.merchant_id, item_name, unit, standard_selling_price,
+                                            variant_label=variant_label, unit_cost=unit_cost, reorder_level=reorder_level)
             return {'status': 'ITEM_READY', **result}
+        except CatalogClarification as exc:
+            return {'status': exc.status, 'message': str(exc), 'choices': exc.choices}
         except (ValueError, ledger.LedgerError, psycopg.Error):
             return {'status': 'invalid', 'message': 'Ask for a valid item name, unit and nonnegative standard selling price'}
 
@@ -203,7 +216,25 @@ class LiveTools:
         await self.emit({'type': 'tool_trace', 'tool': 'inventory', 'phase': 'started'})
         try:
             rows = await run_in_threadpool(ledger.get_inventory, self.merchant_id)
-            return {'items': json.loads(json.dumps([vars(r) for r in rows[:100]], default=str))}
+            return {'items': json.loads(json.dumps([vars(r) for r in rows[:100]], default=str)),
+                    'low_stock': json.loads(json.dumps([vars(r) for r in rows[:100] if r.below_reorder_level], default=str))}
         finally:
             await self.emit({'type': 'tool_trace', 'tool': 'inventory', 'phase': 'finished',
                 'duration_ms': round((perf_counter() - started) * 1000, 2)})
+
+    async def edit_inventory_item(self, variant_id: str, revision: str, request_id: str, changes_json: str) -> dict:
+        """Update an explicitly requested inventory name, brand, default selling price, cost or reorder level. Read variant_id and revision from inventory first. Stock changes must be staged with stock_adjustment for owner confirmation."""
+        from app.schemas.inventory import InventoryEdit
+        from app.services.inventory_edit import update_inventory_item
+        try:
+            changes = json.loads(changes_json)
+            if 'current_stock' in changes or len(changes_json) > 4000:
+                raise ValueError('Stage stock corrections for confirmation')
+            payload = InventoryEdit.model_validate({**changes, 'revision': revision, 'request_id': request_id})
+            result = await run_in_threadpool(update_inventory_item, self.merchant_id, variant_id, payload)
+            await self.emit({'type': 'inventory.updated', 'item': result.model_dump(mode='json')})
+            return {'status': 'ITEM_UPDATED', 'item': result.model_dump(mode='json')}
+        except CatalogClarification as exc:
+            return {'status': exc.status, 'message': str(exc), 'choices': exc.choices}
+        except (ValueError, ledger.LedgerError, psycopg.Error):
+            return {'status': 'ITEM_CONFLICT', 'message': 'Refresh inventory and check the item, brand and requested changes.'}

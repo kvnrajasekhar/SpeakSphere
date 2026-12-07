@@ -77,3 +77,18 @@ Run these checks on the exact deployment intended for release:
 
 A health response alone establishes process availability. The full checks establish application integration.
 
+
+## Inventory catalog and stock corrections
+
+Apply `models/migrations/20261207_variant_reorder.sql` with the existing migration identity **before deploying** this inventory version. It adds per-variant reorder levels, initially inherited from the product, and updates the default-variant creation trigger. It preserves ledger history and does not overwrite thresholds on a repeated application. The fresh-install schema includes the same change.
+
+- `GET /api/v1/dashboard/inventory` returns one row per configured variant: existing `sku_id` (product ID), `variant_id`, `variant_label` (brand/type, including Unbranded), name, unit, stock, default selling price, optional purchase cost, reorder level, `below_reorder_level` and `revision`. A threshold is reached when stock is less than **or equal to** it.
+- `POST /api/v1/dashboard/inventory/adjust` adds stock or records a signed `stock_adjustment`. New items/brands require `default_unit_price`; `unit_cost` is a separate optional purchase cost. Send `variant_id` for existing inventory and retain `request_id` across retries. Unknown request fields are rejected.
+- `PATCH /api/v1/dashboard/inventory/{variant_id}` accepts `revision`, a stable `request_id`, and only the requested changes to `item_name`, `variant_label`, `default_unit_price`, `unit_cost`, `reorder_level` or absolute `current_stock`. Omitted fields are preserved. Only cost may be explicitly cleared with null. Editing a product name updates the shared name for its brands and retains the previous name as an alias.
+- A stock edit computes its delta under the merchant lock and posts a confirmed, append-only inventory correction in the same PostgreSQL transaction as catalog edits. It never rewrites past movements or creates an invoice. Stale revisions and reused request IDs with different payloads return 409; missing/foreign variants return 404.
+- A brand embedded in the item name resolves to an existing variant. An unknown brand attached to a known product returns `INLINE_BRAND_CONFIRMATION_REQUIRED` with the proposed base name and brand; the manual editor asks the merchant to review and resubmit those fields before creating it. A wholly new product still requires explicit brand/type or Unbranded.
+- Technical proposal/session/request/transaction IDs and revision hashes remain internal; normal review cards omit reference panels, and voice instructions prohibit speaking them or raw tool JSON. Business invoice numbers remain visible.
+- Product matching normalizes conservative singular/plural forms and known aliases. Similar spellings return explicit choices instead of creating or automatically selecting a SKU. Brand ambiguity returns choices; price alone does not select a brand.
+- Candidate and workflow validation responses include `stock_warnings` with available/requested quantities, exact shortfall, projected stock, reorder threshold and `blocked`. `WARN_ALLOW` still reports shortages; blocking policy remains enforced at commit. Voice reads these warnings before confirmation. The dashboard asks for another review if a new shortage appears during confirmation revalidation.
+
+Verify item creation with a selling price distinct from cost, three brands including Unbranded, singular/plural and typo queries, price/name/brand/reorder edits, downward stock correction, stale/repeated edits, and a sale crossing the exact threshold. Hosted OAuth, real Gemini speech and physical-device acceptance remain deployment checks.

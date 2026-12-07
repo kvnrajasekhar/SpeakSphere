@@ -75,7 +75,7 @@ def test_subject_preferences_optional_phone_and_rls(account):
 def test_phone_free_review_cancel_commit_and_retry(account):
     _, db, mid, _ = account
     proposed = TransactionCandidate(transaction_type='stock_added', validation_status='ACCEPTED',
-        items=[dict(item_name='Cotton Shirt', quantity=10, unit='pieces')])
+        items=[dict(item_name='Cotton Shirt', variant_label='Unbranded', quantity=10, unit='pieces', default_unit_price=50)])
     staged = ledger.stage_candidate(mid, 'stock-input', proposed, source_channel='DASHBOARD', db=db)
     record = ledger.get_candidate_record(mid, staged.candidate_id, db=db)
     corrected = proposed.model_copy(deep=True)
@@ -117,7 +117,7 @@ def test_live_tool_and_socket_post_once_in_real_postgres(account, monkeypatch):
         async def emit(event): pass
         tools = LiveTools(mid, 'live-sql-test', emit)
         return await tools.propose_transaction(TransactionCandidate(transaction_type='stock_added',
-            validation_status='ACCEPTED', items=[dict(item_name='Live Shirt', quantity=2, unit='pieces')]).model_dump_json(),
+            validation_status='ACCEPTED', items=[dict(item_name='Live Shirt', variant_label='Unbranded', quantity=2, unit='pieces', default_unit_price=50)]).model_dump_json(),
             SimpleNamespace(function_call_id=call, state={}), operation_id=call)
     proposed = asyncio.run(stage('proposal'))
     assert proposed['type'] == 'candidate.updated'

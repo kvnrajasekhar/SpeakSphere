@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import Badge from '../../components/common/Badge';
-import InventoryAdjustmentCard, { ReferenceDetails } from './InventoryAdjustmentCard';
+import InventoryAdjustmentCard from './InventoryAdjustmentCard';
 import { fetchInvoicePdfBlob } from '../../api/dashboardApi';
 import { formatInr, formatTemplate } from '../../i18n/translations';
 
@@ -29,6 +29,7 @@ function normalizeCandidate(cand) {
     postingStatus: cand.posting_status || cand.status || 'PENDING_CONFIRMATION',
     validationStatus: cand.validation_status || snapshot.validation_status || '',
     validationWarnings: cand.validation_warnings || snapshot.validation_warnings || [],
+    stockWarnings: cand.stock_warnings || [],
     snapshot,
   };
 }
@@ -243,17 +244,10 @@ export default function SaleReviewCard({
             </button>
           </div>
 
+          {savedReceipt.invoiceNumber && <p className="text-sm text-inkSecondary">{savedReceipt.invoiceNumber}</p>}
           {pdfNotice && <p className="text-sm text-inkSecondary">{pdfNotice}</p>}
         </div>
 
-        <ReferenceDetails
-          conversationId={conversationId}
-          candidateId={savedReceipt.candidateId}
-          revision={savedReceipt.revision}
-          requestId={savedReceipt.requestId || requestId}
-          transactionId={savedReceipt.transactionId}
-          invoiceNumber={savedReceipt.invoiceNumber}
-        />
 
         <button
           type="button"
@@ -290,8 +284,9 @@ export default function SaleReviewCard({
       active.validationStatus === 'REQUIRES_OWNER_APPROVAL');
   const needsReview =
     active.postingStatus === 'NEEDS_REVIEW' || active.validationStatus === 'NEEDS_REVIEW';
+  const stockWarnings = active.stockWarnings;
   const canConfirm =
-    !isTerminal && active.postingStatus === 'PENDING_CONFIRMATION' && !requiresOwnerApproval;
+    !isTerminal && active.postingStatus === 'PENDING_CONFIRMATION' && !requiresOwnerApproval && !stockWarnings.some((w) => w.blocked);
 
   const statusBadge = requiresOwnerApproval
     ? { variant: 'amber', label: t.review.statusApprovalRequired }
@@ -494,7 +489,17 @@ export default function SaleReviewCard({
         </p>
       )}
 
-      {hasNegativeStockWarning && (
+      {stockWarnings.length > 0 && <div role="status" aria-live="polite" className="space-y-2">
+        {stockWarnings.map((warning) => <div key={warning.variant_id} className="rounded-lg border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-[var(--status-warning)] p-3 text-sm">
+          <p className="font-semibold">{warning.item_name} ({warning.variant_label})</p>
+          <p>{t.inventory.available}: {warning.available} {warning.unit}; {t.inventory.requested}: {warning.requested}</p>
+          {Number(warning.shortfall) > 0 ? <p>{t.inventory.shortage}: {warning.shortfall} {warning.unit}</p>
+            : <p>{t.inventory.projected}: {warning.projected} {warning.unit}; {t.inventory.reorderLevel}: {warning.reorder_level}</p>}
+          {warning.blocked && <p>{t.review.statusNeedsReview}</p>}
+        </div>)}
+      </div>}
+
+      {hasNegativeStockWarning && stockWarnings.length === 0 && (
         <div className="bg-[#FEF3C7] border border-[#FCD34D] text-[#92400E] rounded-lg p-3.5 text-sm flex items-start gap-2.5">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
           <div>
@@ -664,12 +669,6 @@ export default function SaleReviewCard({
         </div>
       )}
 
-      <ReferenceDetails
-        conversationId={conversationId}
-        candidateId={active.candidateId}
-        revision={active.revision}
-        requestId={requestId}
-      />
 
       {/* Final Confirmation Gate */}
       <div ref={actionBarRef} className="pt-3 border-t border-stoneBorder space-y-2.5">

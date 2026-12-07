@@ -18,7 +18,7 @@ def test_operational_error_has_correlated_safe_response(caplog):
 
     assert error.status_code == 503
     error_id = error.headers["X-SpeakSphere-Error-ID"]
-    assert error_id in error.detail
+    assert error_id not in error.detail
     assert secret not in error.detail
     assert error_id in caplog.text
     assert "dashboard.candidate_staging" in caplog.text
@@ -50,7 +50,7 @@ def test_dashboard_distinguishes_extraction_failure(monkeypatch):
 
     assert caught.value.status_code == 503
     assert "provider-secret" not in caught.value.detail
-    assert caught.value.headers["X-SpeakSphere-Error-ID"] in caught.value.detail
+    assert caught.value.headers["X-SpeakSphere-Error-ID"] not in caught.value.detail
 
 
 def test_dashboard_distinguishes_candidate_staging_failure(monkeypatch, caplog):
@@ -135,3 +135,22 @@ def test_onboarding_missing_postgres_url_is_not_reported_as_success(monkeypatch)
     assert caught.value.status_code == 503
     assert session["needs_onboarding"] is True
     assert "merchant_id" not in session
+
+
+def test_http_operational_reference_stays_in_diagnostics(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.core.security import install_security
+    from tests.auth_helpers import configure_demo
+    configure_demo(monkeypatch, 'merchant')
+    app = FastAPI()
+    install_security(app)
+
+    @app.get('/unavailable')
+    def fail():
+        raise unavailable(logging.getLogger('tests.runtime-errors'), 'test', RuntimeError('secret'))
+
+    response = TestClient(app).get('/unavailable')
+    assert response.status_code == 503
+    assert response.headers['X-SpeakSphere-Error-ID'] not in response.text
+    assert response.json()['detail'] == 'Processing unavailable'

@@ -36,6 +36,7 @@ class ReversalRequest(BaseModel):
     request_id: str = Field(min_length=1,max_length=128,pattern=r'.*\S.*')
 
 class ValidationResult(BaseModel):
+    stock_warnings: list[dict[str,Any]] = Field(default_factory=list)
     candidate_id: str
     revision: str
     reasons: list[str]

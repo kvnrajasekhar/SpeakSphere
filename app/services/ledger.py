@@ -43,7 +43,7 @@ from zoneinfo import ZoneInfo
 
 from google.api_core.exceptions import Aborted, AlreadyExists
 from google.cloud import firestore
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_serializer
 
 from app.schemas.transaction import PaymentStatus as ExtractedPaymentStatus
 from app.schemas.transaction import TransactionCandidate, TransactionType
@@ -206,12 +206,20 @@ class PartyBalance(BaseModel):
 
 class InventoryStock(BaseModel):
     sku_id: str
+    variant_id: Optional[str] = None
+    variant_label: Optional[str] = None
+    unit_cost: Optional[Decimal] = None
+    revision: Optional[str] = None
     item_name: str
     unit: str
     current_stock: Decimal
-    default_unit_price: Decimal
+    default_unit_price: Optional[Decimal]
     reorder_level: Decimal
     below_reorder_level: bool
+
+    @field_serializer('default_unit_price', 'unit_cost', 'current_stock', 'reorder_level', when_used='json')
+    def numeric_json(self, value):
+        return float(value) if value is not None else None
 
 
 class OpeningBalanceResult(BaseModel):
@@ -467,14 +475,14 @@ def _plan_from_snapshot(snap: TransactionCandidate, today_ist: date) -> _Plan:
             if it.quantity is None:
                 raise _Hold(f"Item '{it.item_name}' has no quantity")
             qty = to_qty(it.quantity)
-            if qty <= 0:
+            if qty == 0 or (qty < 0 and snap.transaction_type != TransactionType.STOCK_ADJUSTMENT):
                 raise _Reject(f"Item '{it.item_name}' has non-positive quantity")
             if it.line_total is not None:
                 lt = to_money(it.line_total)
                 up = to_money(it.unit_price) if it.unit_price is not None else (lt / qty).quantize(_MONEY_Q, ROUND_HALF_UP)
             elif it.unit_price is not None:
                 up = to_money(it.unit_price)
-                lt = (qty * up).quantize(_MONEY_Q, ROUND_HALF_UP)
+                lt = (abs(qty) * up).quantize(_MONEY_Q, ROUND_HALF_UP)
             elif kind == "stock_added":
                 up, lt = Decimal("0.00"), Decimal("0.00")
             else:

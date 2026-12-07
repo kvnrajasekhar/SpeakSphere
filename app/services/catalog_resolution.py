@@ -1,7 +1,74 @@
-"""Deterministic tenant catalog resolution; preview never creates catalog rows."""
+"""Tenant catalog matching and explicit brand selection; preview never writes."""
 from decimal import Decimal
+from difflib import SequenceMatcher
+import re
 from uuid import NAMESPACE_URL, uuid5
 from app.services import ledger as rules
+
+
+class CatalogClarification(rules._Hold):
+    def __init__(self, status, message, choices=None):
+        labels = [f"{c.get('item_name', '')} {c.get('variant_label', '')}".strip() for c in choices or []]
+        super().__init__(message + (' Choices: ' + ', '.join(labels) if labels else ''))
+        self.status, self.choices = status, choices or []
+
+
+def product_key(name):
+    words = rules._norm(name).split()
+    if words:
+        word = words[-1]
+        if len(word) > 4 and word.endswith('ies'):
+            words[-1] = word[:-3] + 'y'
+        elif len(word) > 3 and word.endswith('s') and not word.endswith(('ss', 'us', 'is')):
+            words[-1] = word[:-1]
+    return ' '.join(words)
+
+
+def variant_label(variant):
+    return 'Unbranded' if variant['variant_code'] == 'DEFAULT' else variant['label']
+
+
+def without_brand(name, label):
+    name = ' '.join(name.split())
+    if not label or rules._norm(label) in ('unbranded', 'normal', 'plain'):
+        return name
+    brand = re.escape(' '.join(label.split()))
+    stripped = re.sub(r'^(?:' + brand + r')[\s:–-]+|[\s:–(-]+' + brand + r'\)?$', '', name, flags=re.IGNORECASE).strip()
+    return stripped or name
+
+
+def inline_brand_choices(name, products):
+    words, proposed = name.split(), []
+    for product in products:
+        count = len(rules._norm(product['product_name']).split())
+        if count and len(words) > count:
+            for base, brand in [(' '.join(words[-count:]), ' '.join(words[:-count])),
+                                (' '.join(words[:count]), ' '.join(words[count:]))]:
+                if product_key(base) == product_key(product['product_name']):
+                    proposed.append({'product_id': str(product['id']), 'item_name': product['product_name'], 'variant_label': brand})
+    return proposed
+
+
+def _variants(conn, merchant_id, product_id):
+    return conn.execute('''SELECT v.*, b.quantity_on_hand AS current_stock
+        FROM product_variants v JOIN variant_inventory_balances b
+        ON b.merchant_id=v.merchant_id AND b.variant_id=v.id
+        WHERE v.merchant_id=%s AND v.product_id=%s AND v.is_active ORDER BY v.id''',
+        (merchant_id, product_id)).fetchall()
+
+
+def _choices(conn, merchant_id, products):
+    names = {str(p['id']): p['product_name'] for p in products}
+    variants = conn.execute('''SELECT v.*,b.quantity_on_hand AS current_stock FROM product_variants v
+        JOIN variant_inventory_balances b ON b.merchant_id=v.merchant_id AND b.variant_id=v.id
+        WHERE v.merchant_id=%s AND v.product_id=ANY(%s::uuid[]) AND v.is_active
+        AND (v.default_unit_price IS NOT NULL OR b.quantity_on_hand<>0) ORDER BY v.label''',
+        (merchant_id, list(names))).fetchall()
+    return [{'product_id': str(v['product_id']), 'variant_id': str(v['id']), 'item_name': names[str(v['product_id'])],
+             'variant_label': variant_label(v), 'unit': v['unit'],
+             'default_unit_price': str(v['default_unit_price']) if v['default_unit_price'] is not None else None,
+             'current_stock': str(v['current_stock'])}
+            for v in variants]
 
 
 def choose_variant(variants, item, kind):
@@ -10,26 +77,14 @@ def choose_variant(variants, item, kind):
         hits = [v for v in hits if str(v['id']) == str(item.variant_id)]
     elif item.variant_label:
         label = rules._norm(item.variant_label)
-        hits = [v for v in hits if label in {rules._norm(v['label']), *[rules._norm(a) for a in v['aliases']]}]
-    else:
-        price = item.billed_unit_price if item.billed_unit_price is not None else item.unit_price
-        if price is not None:
-            price = rules.to_money(price)
-            exact = [v for v in hits if v['default_unit_price'] is not None and v['default_unit_price'] == price]
-            if exact:
-                hits = exact
-            elif kind == 'sale':
-                discounts = [v for v in hits if v['default_unit_price'] and
-                    v['default_unit_price'] * Decimal('0.75') <= price < v['default_unit_price']]
-                if discounts:
-                    hits = discounts
-                elif len(hits) != 1:
-                    hits = []
-            elif len(hits) > 1:
-                hits = []
+        hits = [v for v in hits if label in {
+            rules._norm(v['label']), *[rules._norm(a) for a in v['aliases']],
+            *(['unbranded', 'normal', 'plain'] if v.get('variant_code') == 'DEFAULT' else [])}]
     if len(hits) != 1:
-        code = 'AMBIGUOUS_VARIANT' if len(hits) > 1 else 'VARIANT_DISAMBIGUATION_REQUIRED'
-        raise rules._Hold(f'{code}: choose a variant for {item.item_name}')
+        raise CatalogClarification('VARIANT_REQUIRED', f'Which brand/type of {item.item_name}?',
+            [{'variant_id': str(v['id']), 'variant_label': variant_label(v) if 'variant_code' in v else v['label'],
+              'default_unit_price': str(v['default_unit_price']) if v['default_unit_price'] is not None else None}
+             for v in variants])
     variant = hits[0]
     if item.unit and rules._unit_key(item.unit) != rules._unit_key(variant['unit']):
         raise rules._Hold('Item unit differs from catalog variant')
@@ -37,47 +92,124 @@ def choose_variant(variants, item, kind):
 
 
 def resolve_item(conn, merchant_id, item, kind, *, create=False):
+    item = item.model_copy(update={'item_name': without_brand(item.item_name, item.variant_label)})
     products = conn.execute('SELECT * FROM products WHERE merchant_id=%s AND is_active ORDER BY id', (merchant_id,)).fetchall()
-    matches = {str(p['id']): p for p in products if rules._name_matches(
-        {**p, 'item_name': p['product_name']}, str(p['id']), item.item_name, ('item_name', 'aliases', 'sku_code'))}
+    name_keys = {str(p['id']): {product_key(p['product_name']), *[product_key(a) for a in p['aliases']]} for p in products}
+    selected = None
+    if item.variant_id:
+        selected = conn.execute('SELECT * FROM product_variants WHERE merchant_id=%s AND id=%s AND is_active',
+                                (merchant_id, item.variant_id)).fetchone()
+        if selected:
+            matches = [p for p in products if p['id'] == selected['product_id']]
+    if not selected:
+        key = product_key(item.item_name)
+        matches = [p for p in products if key in {product_key(p['product_name']),
+                   product_key(p['sku_code']), *[product_key(a) for a in p['aliases']]}]
+        if not matches:
+            choices = _choices(conn, merchant_id, products)
+            inline = [c for c in choices if c['variant_label'] != 'Unbranded'
+                      and without_brand(item.item_name, c['variant_label']) != item.item_name
+                      and product_key(without_brand(item.item_name, c['variant_label'])) in name_keys[c['product_id']]]
+            if len(inline) == 1 and (not item.variant_label or rules._norm(item.variant_label) == rules._norm(inline[0]['variant_label'])):
+                selected = conn.execute('SELECT * FROM product_variants WHERE merchant_id=%s AND id=%s AND is_active',
+                                        (merchant_id, inline[0]['variant_id'])).fetchone()
+                matches = [p for p in products if str(p['id']) == inline[0]['product_id']]
+            elif inline:
+                raise CatalogClarification('VARIANT_REQUIRED', 'Confirm the brand included in this item name.', inline)
+        if not matches and kind in ('stock_added', 'stock_adjustment'):
+            proposed = inline_brand_choices(item.item_name, products)
+            if proposed:
+                raise CatalogClarification('INLINE_BRAND_CONFIRMATION_REQUIRED',
+                    'Is the extra text the brand/type? Confirm the item name and brand separately.', proposed)
+        if not matches:
+            compound = [c for c in choices if c['variant_label'] != 'Unbranded' and min(len(key), len(c['item_name'])) >= 4
+                        and max(SequenceMatcher(None, key, product_key(full)).ratio() for full in
+                                [c['variant_label'] + ' ' + c['item_name'], c['item_name'] + ' ' + c['variant_label']]) >= 0.82]
+            if compound:
+                raise CatalogClarification('ITEM_MATCH_REQUIRED', 'Did you mean this item and brand?', compound)
+            similar = [p for p in products if key and (
+                set(key.split()).issubset(product_key(p['product_name']).split()) or
+                (min(len(key), len(product_key(p['product_name']))) >= 4 and
+                 SequenceMatcher(None, key, product_key(p['product_name'])).ratio() >= 0.82))]
+            if similar:
+                raise CatalogClarification('ITEM_MATCH_REQUIRED', 'Did you mean one of these inventory items?',
+                                           _choices(conn, merchant_id, similar))
     if len(matches) > 1:
-        raise rules._Hold('AMBIGUOUS_VARIANT: multiple products match')
-    if not matches:
-        if not item.unit or kind not in ('sale', 'stock_added', 'stock_adjustment'):
-            raise rules._Hold('Unknown product requires a name and explicit unit')
-        product_id = uuid5(NAMESPACE_URL, f'speaksphere:product:{merchant_id}:{rules._norm(item.item_name)}')
-        variant_id = uuid5(NAMESPACE_URL, f'speaksphere:variant:{product_id}:DEFAULT')
-        if item.variant_id and str(item.variant_id) != str(variant_id):
-            raise rules._Hold('Selected variant does not belong to this product')
+        raise CatalogClarification('VARIANT_REQUIRED', 'Which item and brand/type?', _choices(conn, merchant_id, matches))
+    product = matches[0] if matches else None
+    inventory_entry = kind in ('stock_added', 'stock_adjustment')
+    label = (item.variant_label or '').strip()
+    is_default = not label or rules._norm(label) in ('unbranded', 'normal', 'plain')
+    price = item.default_unit_price
+    if price is None and kind == 'sale':
         price = item.billed_unit_price if item.billed_unit_price is not None else item.unit_price
+    variants = _variants(conn, merchant_id, product['id']) if product else []
+    usable = [v for v in variants if v['default_unit_price'] is not None or v['current_stock'] != 0]
+    requested = [v for v in variants if (is_default and v['variant_code'] == 'DEFAULT') or
+                 (label and rules._norm(label) in {rules._norm(v['label']), *[rules._norm(a) for a in v['aliases']]})]
+    if selected:
+        requested = [selected]
+    new_brand = product and label and not requested
+    new_variant = (not product or ((new_brand or not usable or
+                   (requested and requested[0]['default_unit_price'] is None)) and inventory_entry))
+    if new_variant:
+        if not item.unit:
+            raise CatalogClarification('ITEM_DETAILS_REQUIRED', 'What unit is used for this inventory item?')
+        if inventory_entry and price is None:
+            raise CatalogClarification('ITEM_DETAILS_REQUIRED', 'What is the default selling price and brand/type (or Unbranded)?')
+        if inventory_entry and not label:
+            raise CatalogClarification('ITEM_DETAILS_REQUIRED', 'Which brand/type is this, or is it Unbranded?')
+        if kind not in ('sale', 'stock_added', 'stock_adjustment'):
+            raise rules._Hold('Unknown product')
+        product_id = product['id'] if product else uuid5(NAMESPACE_URL, f'speaksphere:product:{merchant_id}:{product_key(item.item_name)}')
+        code = 'DEFAULT' if is_default else 'BRAND-' + uuid5(NAMESPACE_URL, rules._norm(label)).hex[:20]
+        variant_id = (next((v['id'] for v in variants if v['variant_code'] == code), None)
+                      or uuid5(NAMESPACE_URL, f'speaksphere:variant:{product_id}:{code}'))
+        if item.variant_id and str(item.variant_id) != str(variant_id):
+            raise rules._Hold('Selected variant does not belong to this item')
         if create:
-            conn.execute('''INSERT INTO products(id,merchant_id,sku_code,product_name,unit,default_unit_price)
-                VALUES(%s,%s,%s,%s,%s,%s)''', (product_id, merchant_id, f'SKU-{product_id.hex[:20]}', item.item_name, item.unit, price))
-            # Fresh-schema trigger creates DEFAULT; assign its deterministic proposal ID before any references exist.
-            conn.execute("UPDATE product_variants SET id=%s WHERE merchant_id=%s AND product_id=%s AND variant_code='DEFAULT'",
-                (variant_id, merchant_id, product_id))
-        return {'id': product_id, 'variant_id': variant_id, 'unit': item.unit,
-            'default_unit_price': rules.to_money(price) if price is not None else None,
-            'unit_cost': None, 'label': item.variant_label or item.item_name, 'proposed': True}
-    product = next(iter(matches.values()))
-    variants = conn.execute('SELECT * FROM product_variants WHERE merchant_id=%s AND product_id=%s AND is_active ORDER BY id',
-        (merchant_id, product['id'])).fetchall()
-    variant = choose_variant(variants, item, kind)
+            if not product:
+                conn.execute('''INSERT INTO products(id,merchant_id,sku_code,product_name,unit,default_unit_price,reorder_level)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s)''', (product_id, merchant_id, f'SKU-{str(product_id).replace("-", "")[:20]}',
+                    item.item_name, item.unit, price if is_default else None, item.reorder_level or 0))
+                if is_default:
+                    conn.execute("UPDATE product_variants SET id=%s WHERE merchant_id=%s AND product_id=%s AND variant_code='DEFAULT'",
+                                 (variant_id, merchant_id, product_id))
+            conn.execute('''INSERT INTO product_variants(id,merchant_id,product_id,variant_code,label,unit,default_unit_price,unit_cost,reorder_level)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (merchant_id,product_id,variant_code) DO UPDATE SET
+                default_unit_price=EXCLUDED.default_unit_price,unit_cost=EXCLUDED.unit_cost,reorder_level=EXCLUDED.reorder_level''',
+                (variant_id, merchant_id, product_id, code, 'Unbranded' if is_default else label, item.unit,
+                 price, item.unit_cost, item.reorder_level or 0))
+        return {'id': product_id, 'variant_id': variant_id, 'unit': item.unit, 'product_name': item.item_name,
+                'default_unit_price': rules.to_money(price) if price is not None else None,
+                'unit_cost': rules.to_money(item.unit_cost) if item.unit_cost is not None else None,
+                'reorder_level': Decimal(str(item.reorder_level or 0)), 'label': 'Unbranded' if is_default else label, 'proposed': True}
+    variant = selected or choose_variant(usable or variants, item, kind)
+    if inventory_entry and ((item.default_unit_price is not None and rules.to_money(item.default_unit_price) != variant['default_unit_price'])
+            or (item.unit_cost is not None and rules.to_money(item.unit_cost) != variant['unit_cost'])):
+        raise CatalogClarification('ITEM_EDIT_REQUIRED', 'This brand already exists. Use Edit item to change its selling price or purchase cost.')
+    if item.unit and rules._unit_key(item.unit) != rules._unit_key(variant['unit']):
+        raise rules._Hold('Item unit differs from catalog variant')
     return {**product, 'variant_id': variant['id'], 'unit': variant['unit'],
-        'default_unit_price': variant['default_unit_price'], 'unit_cost': variant['unit_cost'],
-        'label': variant['label'], 'proposed': False}
+            'default_unit_price': variant['default_unit_price'], 'unit_cost': variant['unit_cost'],
+            'reorder_level': variant['reorder_level'], 'label': variant_label(variant), 'proposed': False}
 
 
 def bind_catalog(conn, merchant_id, candidate):
-    """Bind variant and list/billed price into the reviewed snapshot, without catalog writes."""
+    """Bind explicit variants and catalog selling prices without catalog writes."""
     candidate = candidate.model_copy(deep=True)
     if candidate.transaction_type.value not in ('sale', 'stock_added', 'stock_adjustment'):
         return candidate
     added_discount = Decimal(0)
     for item in candidate.items:
         row = resolve_item(conn, merchant_id, item, candidate.transaction_type.value)
+        item.item_name = row['product_name']
         item.variant_id = str(row['variant_id'])
-        # An inferred default label must not later be interpreted as an explicit variant-name clue.
+        item.variant_label = row['label']
+        item.unit = row['unit']
+        if candidate.transaction_type.value == 'sale' and item.unit_price is None and row['default_unit_price'] is not None:
+            item.unit_price = float(row['default_unit_price'])
         if candidate.transaction_type.value == 'sale' and item.unit_price is not None:
             billed = rules.to_money(item.billed_unit_price if item.billed_unit_price is not None else item.unit_price)
             listed = row['default_unit_price']
@@ -86,9 +218,7 @@ def bind_catalog(conn, merchant_id, candidate):
                     raise rules._Hold('Quantity is required before calculating a discount')
                 gross = rules.to_money(listed * rules.to_qty(item.quantity))
                 net = rules.to_money(billed * rules.to_qty(item.quantity))
-                item.billed_unit_price = float(billed)
-                item.unit_price = float(listed)
-                item.line_total = float(gross)
+                item.billed_unit_price, item.unit_price, item.line_total = float(billed), float(listed), float(gross)
                 added_discount += gross - net
     if added_discount:
         candidate.discount_amount = float(rules.to_money(candidate.discount_amount or 0) + added_discount)

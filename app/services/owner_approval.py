@@ -79,7 +79,9 @@ def check(merchant_id,candidate_id,revision,*,approve=False,expected_policy_dige
             WHERE merchant_id=%s AND candidate_id=%s AND snapshot_sha256=%s
             AND policy_digest=%s AND approved_by=%s AND expires_at>now()''',
             (merchant_id,candidate_id,revision,digest(reasons),merchant_id)).fetchone())
+        warnings = ledger.stock_warnings(conn, ledger._merchant(conn, merchant_id), snapshot)
         result={'candidate_id':str(candidate_id),'revision':revision,'reasons':reasons,
+            'stock_warnings': warnings,
             'policy_digest':policy_digest,'expires_at':row['expires_at'].isoformat(),
             'status': 'OWNER_APPROVED' if approved else 'REQUIRES_OWNER_APPROVAL' if reasons else 'VALIDATED'}
         if reasons:

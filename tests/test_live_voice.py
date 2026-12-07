@@ -97,11 +97,14 @@ def test_queue_capacity_and_real_adk_lifecycle(monkeypatch):
     async def check():
         from google.genai import types
         agent = LiveAgent('merchant', 'conversation', 'te', 'Telugu', lambda event: None)
+        assert 'never show or read aloud' in agent.agent.instruction
+        assert 'raw tool JSON' in agent.agent.instruction
+        assert 'warnings, ID and revision' not in agent.agent.instruction
         await agent.start()
         for _ in range(64): agent.queue.send_content(types.Content(parts=[types.Part(text='test')]))
         with pytest.raises(asyncio.QueueFull): agent.queue.send_content(types.Content(parts=[]))
         assert {tool.__name__ for tool in agent.agent.tools} == {
-            'resolve_or_stage_item','validate_split_payment_and_credit','commit_transaction','revert_transaction','inventory', 'create_inventory_item'}
+            'resolve_or_stage_item','validate_split_payment_and_credit','commit_transaction','revert_transaction','inventory', 'create_inventory_item', 'edit_inventory_item'}
         await agent.close()
         assert agent.queue.closed
     asyncio.run(check())
@@ -146,6 +149,7 @@ def test_stale_confirmation_rejected_before_posting():
 
 
 def test_tool_proposal_never_commits(monkeypatch):
+    monkeypatch.setattr('app.services.postgres_ledger.catalog_preflight', lambda m, c: (c, []))
     from unittest.mock import MagicMock
     from app.services import live_tools
     from app.services.confirmation import ConfirmationService

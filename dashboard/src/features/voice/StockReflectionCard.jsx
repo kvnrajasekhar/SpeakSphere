@@ -14,17 +14,13 @@ export default function StockReflectionCard({
 
   const reflections = items.map((item, idx) => {
     const qty = Number(item.quantity) || 0;
-    const matched = inventory.find(
-      (inv) =>
-        (item.variant_id && inv.variant_id === item.variant_id) ||
-        (item.sku_id && inv.sku_id === item.sku_id) ||
-        (inv.item_name &&
-          item.item_name &&
-          inv.item_name.toLowerCase() === item.item_name.toLowerCase() &&
-          (!item.variant_label || inv.variant_label?.toLowerCase() === item.variant_label.toLowerCase()))
-    );
+    const matches = inventory.filter((inv) => item.variant_id
+      ? inv.variant_id === item.variant_id
+      : (item.sku_id ? inv.sku_id === item.sku_id : inv.item_name?.toLowerCase() === item.item_name?.toLowerCase())
+        && (!item.variant_label || inv.variant_label?.toLowerCase() === item.variant_label.toLowerCase()));
+    const matched = matches.length === 1 ? matches[0] : null;
     const current = matched ? Number(matched.current_stock) : null;
-    const isStockAddition = ['stock_added', 'purchase'].includes(snapshot.transaction_type);
+    const isStockAddition = ['stock_added', 'stock_adjustment', 'purchase'].includes(snapshot.transaction_type);
     const delta = isStockAddition ? qty : -qty;
     const after = current != null ? current + delta : null;
     return {
@@ -68,7 +64,7 @@ export default function StockReflectionCard({
                 <div className="font-medium text-ink truncate">{row.name}</div>
                 <div className="text-xs text-inkSecondary tabular-nums mt-0.5">
                   {row.isNew
-                    ? t.review.newItemNotice
+                    ? t.review.statusNeedsReview
                     : `${row.current} → ${row.after} ${row.unit}`}
                 </div>
               </div>
