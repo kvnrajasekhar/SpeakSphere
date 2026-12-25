@@ -1,5 +1,6 @@
 /* Hallmark: shape: app screen · theme: ivory-teal-coral (palette 4) · font: Noto Sans + Telugu + Devanagari */
 /* critique: palette 4 tokens, engineered 420-460ms ease-out transitions, and zero overlays */
+/* Hallmark · waive 28b · camera dialog mounts only after a user gesture and is never the LCP · this app screen previews the permitted camera stream itself; no prerecorded poster represents that device */
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -121,6 +122,25 @@ body {
 
 .ss-card-motion {
   transition: transform 400ms var(--ease-engineered), border-color 400ms var(--ease-engineered);
+}
+
+@keyframes ssVoiceRipple {
+  0% {
+    opacity: 0.55;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.62);
+  }
+}
+
+.ss-voice-ripple {
+  animation: ssVoiceRipple 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.ss-voice-ripple-delay {
+  animation: ssVoiceRipple 1.6s cubic-bezier(0.22, 1, 0.36, 1) 0.8s infinite;
 }
 
 /* Hide scrollbar for horizontal tabs on narrow screens */

@@ -36,7 +36,6 @@ export default function Header({
     { id: 'telemetry', label: t.nav.telemetry },
     { id: 'activity', label: t.nav.activity, count: pendingCount },
     { id: 'inventory', label: t.nav.inventory },
-    { id: 'extract', label: t.nav.extract },
     { id: 'account', label: t.nav.account },
   ];
 

@@ -25,6 +25,7 @@ class FakeAgent:
         self.session_id = 'test-conversation'
         self.queue = BoundedLiveQueue()
         self.closed = False
+        self.requests = []
     async def start(self): pass
     async def close(self):
         self.closed = True
@@ -32,6 +33,7 @@ class FakeAgent:
     async def events(self):
         while True:
             request = await self.queue.get()
+            self.requests.append(request)
             if request.content:
                 yield SimpleNamespace(interrupted=True, input_transcription=None,
                     output_transcription=SimpleNamespace(text='Hello', finished=True),
@@ -99,6 +101,7 @@ def test_queue_capacity_and_real_adk_lifecycle(monkeypatch):
         agent = LiveAgent('merchant', 'conversation', 'te', 'Telugu', lambda event: None)
         assert 'never show or read aloud' in agent.agent.instruction
         assert 'raw tool JSON' in agent.agent.instruction
+        assert 'selected language te and script Telugu' in agent.agent.instruction
         assert 'warnings, ID and revision' not in agent.agent.instruction
         await agent.start()
         for _ in range(64): agent.queue.send_content(types.Content(parts=[types.Part(text='test')]))
@@ -207,3 +210,167 @@ def test_audio_turn_telemetry_over_socket(client,monkeypatch):
         assert event['type']=='telemetry' and event['latency_ms']>=0
         assert event['interrupted'] is False and event['tool_trace']==[]
         ws.send_json({'type':'session.end'})
+
+
+def photo_bytes(format='JPEG'):
+    from io import BytesIO
+    from PIL import Image
+    stream = BytesIO()
+    Image.new('RGB', (24, 24), 'white').save(stream, format=format)
+    return stream.getvalue()
+
+
+def send_photo(ws, content, request_id='photo-1', caption='Read this bill', size=None, binary=False):
+    import base64
+    ws.send_json({'type': 'photo.start', 'request_id': request_id,
+                  'byte_count': len(content) if size is None else size, 'text': caption})
+    for offset in range(0, len(content), 300):
+        if binary:
+            ws.send_bytes(b'\x02' + content[offset:offset + 300])
+        else:
+            ws.send_json({'type': 'photo.chunk', 'request_id': request_id,
+                          'data': base64.b64encode(content[offset:offset + 300]).decode()})
+    ws.send_json({'type': 'photo.end', 'request_id': request_id})
+
+
+def receive_type(ws, event_type):
+    for _ in range(12):
+        event = ws.receive_json()
+        if event['type'] == event_type:
+            return event
+    raise AssertionError(f'Missing {event_type}')
+
+
+def test_photo_text_and_audio_use_same_agent_and_photo_retry_is_deduplicated(client, monkeypatch):
+    agents = []
+    def factory(*args):
+        agent = FakeAgent(*args)
+        agents.append(agent)
+        return agent
+    monkeypatch.setattr(live, 'create_live_agent', factory)
+    sign_in(client)
+    content = photo_bytes()
+    with client.websocket_connect('/api/v1/voice/live?protocol=2', headers={'Origin': 'http://testserver'}) as ws:
+        assert ws.receive_json()['binary_protocol'] == 2
+        send_photo(ws, content, binary=True)
+        progress = receive_type(ws, 'photo.progress')
+        assert progress['received_bytes'] == progress['total_bytes'] == len(content)
+        receipt = receive_type(ws, 'photo.received')
+        assert receipt['request_id'] == 'photo-1' and receipt['validation_ms'] >= 0 and receipt['server_upload_ms'] >= 0
+        send_photo(ws, content, binary=True)
+        assert receive_type(ws, 'photo.received')['replayed'] is True
+        ws.send_json({'type': 'text', 'text': 'Use this same conversation'})
+        receive_type(ws, 'turn.complete')
+        ws.send_bytes(b'\x01' + b'\x00\x01' * 100)
+        receive_type(ws, 'audio')
+        assert ws.receive_bytes() == b'\x00\x01' * 100
+        ws.send_json({'type': 'session.end'})
+    assert len(agents) == 1 and agents[0].closed
+    photo_turns = [request.content for request in agents[0].requests if request.content
+                   and any(part.inline_data and part.inline_data.mime_type == 'image/jpeg' for part in request.content.parts)]
+    assert len(photo_turns) == 1
+    assert any(part.inline_data and part.inline_data.data == content for part in photo_turns[0].parts)
+    texts = [part.text for request in agents[0].requests if request.content for part in request.content.parts if part.text]
+    assert texts.count('Read this bill') == 1
+    assert 'Use this same conversation' in texts
+
+
+def test_mic_audio_burst_during_photo_upload_does_not_disconnect(client, monkeypatch):
+    import json
+    import threading
+    started = threading.Event()
+    release = threading.Event()
+    class SlowStartAgent(FakeAgent):
+        async def events(self):
+            started.set()
+            while not release.is_set():
+                await asyncio.sleep(0.01)
+            async for item in super().events():
+                yield item
+    monkeypatch.setattr(live, 'create_live_agent', lambda *args: SlowStartAgent(*args))
+    sign_in(client)
+    content = photo_bytes()
+    with client.websocket_connect('/api/v1/voice/live?protocol=2', headers={'Origin': 'http://testserver'}) as ws:
+        ws.receive_json()
+        assert started.wait(timeout=2)
+        ws.send_json({'type': 'photo.start', 'request_id': 'photo-burst', 'byte_count': len(content), 'text': 'Check stock'})
+        for _ in range(70):
+            ws.send_bytes(b'\x01' + b'\x00\x01' * 100)
+        for offset in range(0, len(content), 300):
+            ws.send_bytes(b'\x02' + content[offset:offset + 300])
+        ws.send_json({'type': 'photo.end', 'request_id': 'photo-burst'})
+        assert receive_type(ws, 'photo.received')['request_id'] == 'photo-burst'
+        release.set()
+        for _ in range(150):
+            frame = ws.receive()
+            if frame.get('text'):
+                event = json.loads(frame['text'])
+                if event.get('type') == 'turn.complete':
+                    assert event['photo_request_id'] == 'photo-burst'
+                    break
+        else:
+            raise AssertionError('Missing turn.complete after audio burst')
+        ws.send_json({'type': 'session.end'})
+
+
+def test_adk_gemini_3_x_live_sends_photo_turn_atomically():
+    from google.adk.models.gemini_llm_connection import GeminiLlmConnection
+    from google.genai import types
+    sent = []
+    class SessionStub:
+        async def send(self, *, input): sent.append(('send', input))
+        async def send_realtime_input(self, **kwargs): sent.append(('realtime', kwargs))
+    conn = GeminiLlmConnection(SessionStub(), model_version='gemini-3.8-live')
+    content = photo_bytes()
+    turn = types.Content(role='user', parts=[
+        types.Part.from_bytes(data=content, mime_type='image/jpeg'),
+        types.Part(text='Read this bill'),
+    ])
+    asyncio.run(conn._send_content(turn))
+    assert len(sent) == 1 and sent[0][0] == 'send'
+    payload = sent[0][1]
+    assert isinstance(payload, types.LiveClientContent) and payload.turn_complete is True
+    assert payload.turns[0].parts[0].inline_data.data == content
+    assert payload.turns[0].parts[1].text == 'Read this bill'
+
+
+def test_photo_replies_are_tagged_for_separate_response_timings(client, monkeypatch):
+    monkeypatch.setattr(live, 'create_live_agent', FakeAgent)
+    sign_in(client)
+    with client.websocket_connect('/api/v1/voice/live?protocol=2', headers={'Origin': 'http://testserver'}) as ws:
+        ws.receive_json()
+        send_photo(ws, photo_bytes(), binary=True)
+        transcript = receive_type(ws, 'transcript')
+        assert transcript['photo_request_id'] == 'photo-1'
+        assert receive_type(ws, 'turn.complete')['photo_request_id'] == 'photo-1'
+        ws.send_json({'type': 'session.end'})
+
+
+@pytest.mark.parametrize('frame', [b'\x03invalid', b'\x02unexpected-image'])
+def test_v2_rejects_unknown_or_unannounced_binary_frames(client, monkeypatch, frame):
+    from starlette.websockets import WebSocketDisconnect
+    monkeypatch.setattr(live, 'create_live_agent', FakeAgent)
+    sign_in(client)
+    with client.websocket_connect('/api/v1/voice/live?protocol=2', headers={'Origin': 'http://testserver'}) as ws:
+        ws.receive_json()
+        ws.send_bytes(frame)
+        with pytest.raises(WebSocketDisconnect) as caught:
+            ws.receive_json()
+        assert caught.value.code == 1008
+
+
+@pytest.mark.parametrize('content,size', [(b'not a photo', None), (photo_bytes('PNG'), None), (photo_bytes(), 1_000_000)])
+def test_bad_photos_are_rejected_without_breaking_text_or_posting(client, monkeypatch, content, size):
+    from unittest.mock import MagicMock
+    service = MagicMock()
+    monkeypatch.setattr(live, 'get_confirmation_service', lambda: service)
+    monkeypatch.setattr(live, 'create_live_agent', FakeAgent)
+    sign_in(client)
+    with client.websocket_connect('/api/v1/voice/live', headers={'Origin': 'http://testserver'}) as ws:
+        ws.receive_json()
+        send_photo(ws, content, size=size)
+        assert receive_type(ws, 'error')['code'] == 'PHOTO_INVALID'
+        ws.send_json({'type': 'text', 'text': 'Still here'})
+        receive_type(ws, 'turn.complete')
+        ws.send_json({'type': 'session.end'})
+    service.handle_confirmation.assert_not_called()

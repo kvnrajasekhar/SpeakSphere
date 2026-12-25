@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
-  AudioLines,
   CheckCircle2,
   ChevronDown,
   Mic,
@@ -10,7 +9,6 @@ import {
   PhoneOff,
   Pointer,
   RefreshCw,
-  Send,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -19,6 +17,8 @@ import BrandMark from '../../components/common/BrandMark';
 import AgentAvatar from './AgentAvatar';
 import SaleReviewCard from './SaleReviewCard';
 import StockReflectionCard from './StockReflectionCard';
+import ChatComposer from './ChatComposer';
+import PhotoMessage from './PhotoMessage';
 import { formatAudioSeconds, formatBytes, formatInr } from '../../i18n/translations';
 
 export default function VoiceWorkspace({
@@ -43,9 +43,6 @@ export default function VoiceWorkspace({
   language = 'en',
   t,
 }) {
-  const [textInput, setTextInput] = useState('');
-  const [sendingText, setSendingText] = useState(false);
-  const [textNotice, setTextNotice] = useState('');
   const [dismissedFocusKey, setDismissedFocusKey] = useState('');
   const [mobileBannerBusy, setMobileBannerBusy] = useState(false);
   const chatBottomRef = useRef(null);
@@ -70,24 +67,6 @@ export default function VoiceWorkspace({
     mobileBottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [live.transcripts.length, live.toolTraces.length, pending.length]);
 
-  const handleSendText = async (e) => {
-    e.preventDefault();
-    const trimmed = textInput.trim();
-    if (!trimmed || sendingText) return;
-    setSendingText(true);
-    setTextNotice('');
-    try {
-      const sentOverSocket = await live.sendTextCommand(trimmed);
-      if (!sentOverSocket) {
-        await onFallbackTextSubmit(trimmed);
-        setTextNotice(t.voice.sendTextFallbackNotice);
-      }
-      setTextInput('');
-    } finally {
-      setSendingText(false);
-    }
-  };
-
   const latencyText =
     live.latency.status === 'interrupted'
       ? t.voice.interruptedNoLatency
@@ -98,8 +77,6 @@ export default function VoiceWorkspace({
   const isConnectedOrActive = ['listening', 'processing', 'speaking', 'idle'].includes(
     live.connectionState
   );
-  const isLiveDocked =
-    live.micActive || ['listening', 'processing', 'speaking', 'connecting', 'reconnecting'].includes(live.connectionState);
 
   const statusPillText = `${t.status[live.connectionState] || t.status.idle} · ${latencyText}`;
 
@@ -154,8 +131,7 @@ export default function VoiceWorkspace({
           </div>
         ) : (
           <>
-            {/* Docked Compact Live Agent Presence Bar (inline, appears when live/listening) */}
-            {isLiveDocked && (
+            {/* Mobile agent status bar; the Live microphone button sits in the composer below. */}
               <div className="shrink-0 mb-2.5 bg-tealBrand text-white rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-sm ss-msg-enter">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-9 h-9 rounded-full bg-canvas border-2 border-[#FF6845] flex items-center justify-center shrink-0">
@@ -191,16 +167,8 @@ export default function VoiceWorkspace({
                       <Volume2 className="w-4 h-4" aria-hidden="true" />
                     )}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => (live.micActive ? live.stopMicrophone() : live.endSession())}
-                    className="min-h-[40px] px-3 rounded-xl bg-[#FF6845] hover:bg-[#F25734] text-[#202C2B] text-xs font-semibold"
-                  >
-                    {live.micActive ? t.voice.stopMic : t.voice.endSession}
-                  </button>
                 </div>
               </div>
-            )}
 
             {/* Unified Mobile Conversation Stream */}
             <div
@@ -242,7 +210,8 @@ export default function VoiceWorkspace({
                 entry.role === 'user' ? (
                   <div key={entry.id} className="flex flex-col items-end ss-msg-enter">
                     <div className="max-w-[85%] bg-tealBrand text-white rounded-2xl rounded-tr-sm px-3.5 py-2.5 text-sm shadow-sm">
-                      <p className="leading-relaxed break-words ss-text-apply">{entry.text}</p>
+                      {entry.photo ? <PhotoMessage entry={entry} activity={live.photoActivity} onStop={live.endSession} language={language} t={t} />
+                        : <p className="leading-relaxed break-words ss-text-apply">{entry.text}</p>}
                     </div>
                   </div>
                 ) : (
@@ -395,59 +364,8 @@ export default function VoiceWorkspace({
               </div>
             )}
 
-            {/* Anchored Bottom Pill Input & Coral Mic + Teal Live/Send (Normal Flex Flow, Zero Overlay) */}
-            <form onSubmit={handleSendText} className="shrink-0 pt-2 pb-1 space-y-1">
-              <div className="flex items-center justify-between px-2 text-[11px] text-inkSecondary">
-                <span className="truncate">{textNotice || t.voice.mobileHint}</span>
-                <span className="shrink-0 font-medium">INR (₹)</span>
-              </div>
-              <div className="bg-surface border border-stoneBorder-strong rounded-[28px] shadow-sm px-2 py-1.5 flex items-center gap-1.5">
-                <label htmlFor="mobile-voice-input" className="sr-only">
-                  {t.voice.typeLabel}
-                </label>
-                <input
-                  id="mobile-voice-input"
-                  type="text"
-                  value={textInput}
-                  onChange={(e) => setTextInput(e.target.value)}
-                  placeholder={t.voice.typePlaceholder}
-                  maxLength={1000}
-                  className="flex-1 min-w-0 min-h-[44px] bg-transparent px-3 text-base text-ink focus:outline-none"
-                />
-
-                {/* Single Live Voice / Send Pill */}
-                {textInput.trim() ? (
-                  <button
-                    type="submit"
-                    disabled={sendingText}
-                    className="h-11 px-4 rounded-full bg-tealBrand hover:bg-tealBrand-hover text-white text-sm font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-40 ss-btn-motion"
-                  >
-                    <Send className="w-4 h-4" aria-hidden="true" />
-                    <span>{t.voice.sendText}</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => (live.micActive ? live.stopMicrophone() : live.startMicrophone())}
-                    aria-pressed={live.micActive}
-                    className={`h-11 pl-2 pr-3.5 rounded-full text-sm font-semibold inline-flex items-center gap-2 shrink-0 ss-btn-motion ${
-                      live.micActive
-                        ? 'bg-[#B91C1C] hover:bg-[#991B1B] text-white'
-                        : 'bg-tealBrand hover:bg-tealBrand-hover text-white'
-                    }`}
-                  >
-                    <span className="w-7 h-7 rounded-full bg-canvas flex items-center justify-center shrink-0">
-                      {live.micActive ? (
-                        <MicOff className="w-4 h-4 text-[#B91C1C]" aria-hidden="true" />
-                      ) : (
-                        <AudioLines className="w-4 h-4 text-tealBrand" aria-hidden="true" />
-                      )}
-                    </span>
-                    <span>{live.micActive ? t.voice.stopMic : t.voice.liveBtn}</span>
-                  </button>
-                )}
-              </div>
-            </form>
+            {/* Shared mobile photo, voice, and text composer */}
+            <ChatComposer live={live} onFallbackTextSubmit={onFallbackTextSubmit} t={t} mobile />
           </>
         )}
       </div>
@@ -616,8 +534,9 @@ export default function VoiceWorkspace({
                           {t.voice.youLabel}
                         </span>
                         <div className="max-w-[88%] bg-surfaceMuted border border-stoneBorder rounded-2xl rounded-tr-sm px-4 py-3 text-base text-ink flex items-start gap-2.5">
-                          <Mic className="w-4 h-4 text-[#FF6845] shrink-0 mt-1" aria-hidden="true" />
-                          <p className="leading-relaxed break-words ss-text-apply">{entry.text}</p>
+                          {!entry.photo && <Mic className="w-4 h-4 text-[#FF6845] shrink-0 mt-1" aria-hidden="true" />}
+                          <div className="min-w-0">{entry.photo ? <PhotoMessage entry={entry} activity={live.photoActivity} onStop={live.endSession} language={language} t={t} />
+                            : <p className="leading-relaxed break-words ss-text-apply">{entry.text}</p>}</div>
                         </div>
                       </div>
                     ) : (
@@ -670,56 +589,7 @@ export default function VoiceWorkspace({
             </div>
           </div>
 
-          <form onSubmit={handleSendText} className="pt-3 mt-2 border-t border-stoneBorder space-y-1.5 shrink-0">
-            {textNotice && <p className="text-xs text-inkSecondary">{textNotice}</p>}
-            <div className="flex items-center gap-2 bg-surfaceMuted border border-stoneBorder-strong rounded-xl p-1.5">
-              <label htmlFor="voice-text-input" className="sr-only">
-                {t.voice.typeLabel}
-              </label>
-              <input
-                id="voice-text-input"
-                type="text"
-                value={textInput}
-                onChange={(e) => setTextInput(e.target.value)}
-                placeholder={t.voice.typePlaceholder}
-                maxLength={1000}
-                className="flex-1 min-w-[160px] min-h-[44px] bg-transparent px-3 py-2 text-base text-ink focus:outline-none"
-              />
-              <div className="flex items-center gap-1.5 ml-auto shrink-0">
-                <button
-                  type="button"
-                  onClick={() => (live.micActive ? live.stopMicrophone() : live.startMicrophone())}
-                  aria-pressed={live.micActive}
-                  className={`min-h-[44px] px-3.5 py-2 rounded-lg text-sm font-semibold inline-flex items-center gap-1.5 ss-btn-motion ${
-                    live.micActive
-                      ? 'bg-[#B91C1C] text-white'
-                      : 'bg-[#FF6845] hover:bg-[#F25734] text-[#202C2B]'
-                  }`}
-                >
-                  {live.micActive ? (
-                    <>
-                      <MicOff className="w-4 h-4" aria-hidden="true" />
-                      <span>{t.voice.stopMic}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Mic className="w-4 h-4" aria-hidden="true" />
-                      <span>{t.voice.voiceBtn}</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="submit"
-                  disabled={sendingText || !textInput.trim()}
-                  className="min-h-[44px] px-4 py-2 rounded-lg bg-tealBrand hover:bg-tealBrand-hover text-white text-sm font-semibold inline-flex items-center gap-1.5 disabled:opacity-40 ss-btn-motion"
-                >
-                  <Send className="w-4 h-4" aria-hidden="true" />
-                  <span>{t.voice.sendText}</span>
-                </button>
-              </div>
-            </div>
-          </form>
+          <ChatComposer live={live} onFallbackTextSubmit={onFallbackTextSubmit} t={t} />
         </section>
 
         {/* RIGHT COLUMN: Preview (Sale Draft / Invoice + Live Stock Reflection) */}

@@ -1,5 +1,67 @@
 # Deployment requirements
 
+## Session Chat photos
+
+The Extract tab is removed. Desktop and mobile share a photo/text composer;
+the main microphone remains outside the input bar. Take photo requests a live
+camera preview on mobile and desktop, preferring the rear camera. Upload photo
+opens the existing-image file picker separately.
+Browser camera access requires HTTPS (or localhost) and user permission.
+
+Photos join the existing authenticated `/api/v1/voice/live?protocol=2` connection and ADK
+runner. No additional service, bucket, database migration or larger WebSocket
+frame limit is needed. Deploy backend and dashboard from the same revision.
+An older backend will reject the new photo commands.
+
+Clients accept one image up to 12 MB. Compact JPEGs (at most 2 MB and 12 million
+pixels) retain their compressed image data when no EXIF orientation must be
+baked in. Private EXIF/IPTC/comments are removed. Other images and direct camera
+captures are encoded once at up to 2400 pixels on the longest edge, using JPEG
+quality 0.90 (0.86 only if needed for the 2 MB limit). A photo still over the cap
+is rejected rather than repeatedly shrinking fine print. Physical bill reading
+must still be verified; these limits are not an OCR accuracy guarantee.
+
+`session.ready.binary_protocol=2` negotiates explicit binary types: first byte
+`1` is microphone PCM and `2` is a photo chunk (up to 24576 following bytes).
+The client keeps photo sends paced below a 64 KB socket backlog and yields to
+microphone callbacks. Photo data no longer incurs base64 expansion. All frames
+fit the existing 32 KB limit. `photo.start` supplies `request_id`, `byte_count`
+and optional `text`; `photo.end` validates and submits the image; `photo.cancel`
+discards an incomplete upload. Legacy clients without `protocol=2` retain their
+raw PCM/base64 contract. New photo sends require the negotiated binary protocol.
+At most eight distinct photos are accepted per connection, one pending photo
+response at a time. A typed follow-up interrupts that pending photo attribution.
+
+`photo.progress` reports actual server-received bytes. `photo.received` includes
+payload size, server transfer time, validation time and replay status. Timings
+in Telemetry separate preparation, connection, upload-to-acknowledgement, and
+acknowledgement-to-first-response; first-text, first-audio and total-to-first
+response use the same browser monotonic clock. They exclude full reply duration
+and speaker playback. No wall clocks are subtracted across client and server.
+
+The thumbnail appears immediately; status progresses only from real receipt/tool
+events. A longer wait after receipt shows a localized reassurance. Reply text
+streams as transcriptions arrive, without waiting for audio. All new messages
+and timing labels support English, Telugu and Hindi, and the agent instruction
+keeps the selected language even when the bill is in another language. Saving
+a new language ends the old live session; the next input uses the new preference.
+Stop live response ends that session and microphone, preserving existing drafts.
+
+`photo.received` acknowledges delivery into the agent queue, not extraction or
+posting. Retries with the same request ID and content are deduplicated within
+that connection. A disconnect does not automatically resend a photo; the user
+must check the chat/draft before retrying. Photo bytes and thumbnails are
+session-only; confirmed candidates and ledger facts keep their existing SQL
+persistence. No durable photo archive or cross-reconnect chat history is added.
+The existing candidate review, owner approval and explicit confirmation remain
+required for financial writes.
+
+Run `python -m pytest tests/test_live_voice.py -q` for the offline protocol tests.
+After `npm --prefix dashboard run build`, run `node tests/photo_chat_checks.cjs`
+with Playwright available (`PLAYWRIGHT_MODULE` can name its installed path).
+The browser check serves built files through interception, uses fake devices
+and simulated APIs/socket, and makes no cloud or financial calls.
+
 The application has recorded local PostgreSQL verification. Cloud SQL connectivity, a reviewed Cloud Run revision, and GCS document delivery remain release checks.
 
 ## Container and entry point

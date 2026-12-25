@@ -40,6 +40,19 @@ export default function TelemetryTab({
         t={t}
       />
 
+      {live.photoActivity && <section aria-label={t.voice.photoTimings} className="bg-surface border border-stoneBorder rounded-xl p-5 space-y-4">
+        <h2 className="text-base font-semibold text-ink">{t.voice.photoTimings}</h2>
+        <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-4">
+          {Object.entries(t.voice.photoTimingLabels).map(([key, label]) => <div key={key}>
+            <dt className="text-sm text-inkSecondary">{label}</dt>
+            <dd className="text-base font-semibold tabular-nums text-ink mt-1">{live.photoActivity[key] == null ? '—'
+              : key.endsWith('Bytes') || key === 'byteCount' ? formatBytes(live.photoActivity[key])
+              : `${new Intl.NumberFormat(language).format(live.photoActivity[key])} ms`}</dd>
+          </div>)}
+        </dl>
+        <p className="text-sm text-inkSecondary">{t.voice.photoTimingNote}</p>
+      </section>}
+
       {/* Live Voice Telemetry & Audio Byte Counters (§10.1) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div className="bg-surface border border-stoneBorder rounded-xl p-5 space-y-4">

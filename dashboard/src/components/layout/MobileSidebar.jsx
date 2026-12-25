@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   Activity,
-  FileText,
   LogOut,
   Mic,
   Package,
@@ -58,11 +57,6 @@ export default function MobileSidebar({
       badgeVariant: 'teal',
     },
     {
-      id: 'extract',
-      label: t.nav.extract,
-      icon: FileText,
-    },
-    {
       id: 'account',
       label: t.nav.account,
       icon: User,
@@ -81,7 +75,7 @@ export default function MobileSidebar({
   return (
     <aside
       aria-label="Mobile workspace navigation"
-      className="lg:hidden w-[265px] shrink-0 h-full bg-surfaceMuted border-r border-stoneBorder flex flex-col justify-between p-4 overflow-y-auto ss-page-transition"
+      className="lg:hidden w-full h-full bg-surfaceMuted flex flex-col justify-between p-4 overflow-y-auto ss-page-transition"
     >
       <div>
         {/* Sidebar Header */}

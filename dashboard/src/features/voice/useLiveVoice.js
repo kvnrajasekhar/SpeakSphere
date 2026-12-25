@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { photoFrames } from './photoUtils';
 import {
   DEFAULT_OUTPUT_RATE,
   MAX_SESSION_INPUT_BYTES,
@@ -39,7 +40,7 @@ function combineTranscript(previous, incoming) {
 
 function buildLiveWebSocketUrl() {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${protocol}//${window.location.host}/api/v1/voice/live`;
+  return `${protocol}//${window.location.host}/api/v1/voice/live?protocol=2`;
 }
 
 export default function useLiveVoice({
@@ -64,6 +65,7 @@ export default function useLiveVoice({
   const [latency, setLatency] = useState(INITIAL_LATENCY);
   const [transcripts, setTranscripts] = useState([]);
   const [toolTraces, setToolTraces] = useState([]);
+  const [photoActivity, setPhotoActivity] = useState(null);
 
   const wsRef = useRef(null);
   const connectPromiseRef = useRef(null);
@@ -90,12 +92,33 @@ export default function useLiveVoice({
   const activeSourcesRef = useRef(new Set());
   const pendingPlaybackFramesRef = useRef([]);
   const pendingAudioMetaRef = useRef(null);
-  const pendingAgentTranscriptRef = useRef(null);
   const activeGenerationRef = useRef(0);
   const minValidGenerationRef = useRef(0);
   const inputBytesRef = useRef(0);
   const outputBytesRef = useRef(0);
   const conversationIdRef = useRef('');
+  const photoRequestRef = useRef(null);
+  const photoActivityRef = useRef(null);
+  const binaryProtocolRef = useRef(1);
+
+  const updatePhoto = useCallback((id, changes) => {
+    if (photoActivityRef.current?.id !== id) return;
+    const previousPhase = photoActivityRef.current.phase;
+    const next = { ...photoActivityRef.current, ...changes };
+    photoActivityRef.current = next;
+    setPhotoActivity(next);
+    if (next.phase !== previousPhase) setTranscripts((prev) => prev.map((entry) => entry.id === id
+      ? { ...entry, photoPhase: next.phase, photoReceived: next.receivedAt != null } : entry));
+  }, []);
+
+  const photoResponse = useCallback((id, kind) => {
+    const current = photoActivityRef.current;
+    if (!id || current?.id !== id || ['error', 'stopped', 'done', 'replayed'].includes(current.phase)) return;
+    const now = performance.now();
+    updatePhoto(id, { phase: 'responding', [`first${kind}Ms`]: current[`first${kind}Ms`] ?? Math.round(now - current.startedAt),
+      responseMs: current.responseMs ?? (current.receivedAt != null ? Math.round(now - current.receivedAt) : null),
+      totalMs: current.totalMs ?? Math.round(now - current.startedAt) });
+  }, [updatePhoto]);
 
   const callbacksRef = useRef({
     onCandidateEvent,
@@ -118,7 +141,6 @@ export default function useLiveVoice({
     pendingAudioMetaRef.current = null;
     pendingPlaybackFramesRef.current = [];
     if (interrupted) minValidGenerationRef.current = activeGenerationRef.current + 1;
-    pendingAgentTranscriptRef.current = null;
     activeSourcesRef.current.forEach((source) => {
       try {
         source.stop();
@@ -149,7 +171,12 @@ export default function useLiveVoice({
       setErrorCode('sessionExpired');
       return false;
     }
-    ws.send(bytes);
+    if (binaryProtocolRef.current === 2) {
+      const frame = new Uint8Array(bytes.byteLength + 1);
+      frame[0] = 1;
+      frame.set(bytes, 1);
+      ws.send(frame);
+    } else ws.send(bytes);
     inputBytesRef.current += bytes.byteLength;
     const nextTotal = inputBytesRef.current;
     setMetrics((prev) => ({ ...prev, inputBytesSent: nextTotal }));
@@ -421,9 +448,7 @@ export default function useLiveVoice({
           if (meta.generation < minValidGenerationRef.current) return;
           const rate = parsePcmSampleRate(meta.mimeType, negotiatedFormat.outputRate);
           schedulePcmPlayback(event.data, rate, meta.generation);
-          if (pendingAgentTranscriptRef.current) {
-            mergeTranscript('agent', pendingAgentTranscriptRef.current, false);
-          }
+          photoResponse(meta.photoId, 'Audio');
           return;
         }
 
@@ -435,7 +460,34 @@ export default function useLiveVoice({
         }
 
         switch (msg.type) {
+          case 'photo.received': {
+            const current = photoActivityRef.current;
+            if (current?.id === msg.request_id && !['error', 'stopped'].includes(current.phase)) {
+              const receivedAt = performance.now();
+              updatePhoto(msg.request_id, { phase: msg.replayed ? 'replayed' : current.totalMs == null ? 'reading' : current.phase,
+                receivedAt, receivedBytes: current.byteCount,
+                uploadMs: Math.round(receivedAt - current.uploadStartedAt),
+                serverUploadMs: msg.server_upload_ms ?? null, validationMs: msg.validation_ms ?? null });
+            }
+            if (photoRequestRef.current?.id === msg.request_id) photoRequestRef.current.resolve();
+            break;
+          }
+          case 'photo.progress': {
+            if (photoActivityRef.current?.phase === 'uploading') updatePhoto(msg.request_id,
+              { receivedBytes: Math.min(msg.received_bytes, photoActivityRef.current.byteCount) });
+            break;
+          }
+          case 'photo.processing': {
+            if (['reading', 'checking', 'preparing'].includes(photoActivityRef.current?.phase)
+                && ['checking', 'preparing'].includes(msg.phase)) updatePhoto(msg.request_id, { phase: msg.phase });
+            break;
+          }
+          case 'photo.interrupted': {
+            if (photoActivityRef.current?.phase !== 'done') updatePhoto(msg.request_id, { phase: 'stopped' });
+            break;
+          }
           case 'session.ready': {
+            binaryProtocolRef.current = msg.binary_protocol || 1;
             archiveConnectionCounters();
             inputBytesRef.current = 0;
             outputBytesRef.current = 0;
@@ -469,6 +521,7 @@ export default function useLiveVoice({
             pendingAudioMetaRef.current = {
               mimeType: msg.mime_type,
               generation: gen,
+              photoId: msg.photo_request_id,
             };
             break;
           }
@@ -479,7 +532,8 @@ export default function useLiveVoice({
           }
           case 'transcript': {
             if (msg.role === 'agent') {
-              pendingAgentTranscriptRef.current = combineTranscript(pendingAgentTranscriptRef.current, msg.text);
+              photoResponse(msg.photo_request_id, 'Text');
+              mergeTranscript('agent', msg.text, false);
             } else {
               mergeTranscript('user', msg.text, msg.finished);
             }
@@ -489,11 +543,8 @@ export default function useLiveVoice({
             break;
           }
           case 'turn.complete': {
-            if (pendingAgentTranscriptRef.current) {
-              const transcript = pendingAgentTranscriptRef.current;
-              pendingAgentTranscriptRef.current = null;
-              mergeTranscript('agent', transcript, false);
-            }
+            if (photoActivityRef.current?.id === msg.photo_request_id
+                && !['error', 'stopped'].includes(photoActivityRef.current.phase)) updatePhoto(msg.photo_request_id, { phase: 'done' });
             setTranscripts((prev) => {
               const last = prev[prev.length - 1];
               if (!last || last.role !== 'agent' || last.finished) return prev;
@@ -556,6 +607,12 @@ export default function useLiveVoice({
             break;
           }
           case 'error': {
+            if (msg.code === 'PHOTO_INVALID' && photoRequestRef.current?.id === msg.request_id) {
+              updatePhoto(msg.request_id, { phase: 'error' });
+              setConnectionState(wantMicRef.current ? 'listening' : 'idle');
+              photoRequestRef.current.reject(new Error('PHOTO_INVALID'));
+              break;
+            }
             if (msg.code === 'LIVE_NOT_CONFIGURED') {
               manualCloseRef.current = true;
               setErrorCode('notConfigured');
@@ -587,6 +644,11 @@ export default function useLiveVoice({
       };
 
       ws.onclose = (event) => {
+        photoRequestRef.current?.reject(new Error('PHOTO_DISCONNECTED'));
+        const currentPhoto = photoActivityRef.current;
+        if (currentPhoto && !['done', 'error', 'stopped', 'replayed'].includes(currentPhoto.phase)) {
+          updatePhoto(currentPhoto.id, { phase: 'error' });
+        }
         wsRef.current = null;
         connectPromiseRef.current = null;
         stopPlayback();
@@ -639,6 +701,8 @@ export default function useLiveVoice({
     schedulePcmPlayback,
     stopMicCapture,
     stopPlayback,
+    photoResponse,
+    updatePhoto,
   ]);
 
   const startMicrophone = useCallback(async () => {
@@ -761,6 +825,12 @@ export default function useLiveVoice({
   }, [stopMicCapture]);
 
   const endSession = useCallback(() => {
+    const currentPhoto = photoActivityRef.current;
+    if (currentPhoto && !['done', 'error', 'replayed'].includes(currentPhoto.phase)) updatePhoto(currentPhoto.id, { phase: 'stopped' });
+    if (photoRequestRef.current) {
+      photoRequestRef.current.failed = new Error('PHOTO_STOPPED');
+      photoRequestRef.current.reject(photoRequestRef.current.failed);
+    }
     manualCloseRef.current = true;
     clearTimeout(reconnectTimerRef.current);
     stopMicCapture(false);
@@ -778,7 +848,7 @@ export default function useLiveVoice({
     wsRef.current = null;
     connectPromiseRef.current = null;
     setConnectionState('ended');
-  }, [stopMicCapture, stopPlayback]);
+  }, [stopMicCapture, stopPlayback, updatePhoto]);
 
   const sendTextCommand = useCallback(async (text) => {
     const trimmed = String(text || '').trim();
@@ -809,6 +879,73 @@ export default function useLiveVoice({
     });
   }, [sendJson]);
 
+  const sendPhotoCommand = useCallback(async (photo, text, requestId) => {
+    if (photoRequestRef.current) throw new Error('PHOTO_IN_PROGRESS');
+    if (photoActivityRef.current && !['done', 'error', 'stopped', 'replayed'].includes(photoActivityRef.current.phase)) {
+      throw new Error('PHOTO_REPLY_PENDING');
+    }
+    ensurePlaybackContext();
+    stopPlayback();
+    const startedAt = performance.now();
+    const activity = { id: requestId, phase: 'connecting', byteCount: photo.byteCount, receivedBytes: 0,
+      originalBytes: photo.originalBytes, prepareMs: photo.prepareMs, startedAt,
+      connectionMs: null, uploadMs: null, responseMs: null, totalMs: null,
+      firstTextMs: null, firstAudioMs: null };
+    photoActivityRef.current = activity;
+    setPhotoActivity(activity);
+    setTranscripts((prev) => [...prev.filter((entry) => entry.id !== requestId), {
+      id: requestId, role: 'user', text, photo: photo.dataUrl, photoPhase: 'connecting', finished: true,
+    }].slice(-60));
+    let timeout;
+    let operation;
+    const acknowledged = new Promise((resolve, reject) => {
+      operation = { id: requestId, resolve, reject, failed: null };
+      photoRequestRef.current = operation;
+      timeout = setTimeout(() => {
+        operation.failed = new Error('PHOTO_ACK_TIMEOUT');
+        reject(operation.failed);
+      }, 30000);
+    });
+    acknowledged.catch(() => {});
+    let ws;
+    let photoStarted = false;
+    let photoAccepted = false;
+    try {
+      ws = await connectSocket();
+      if (binaryProtocolRef.current !== 2) throw new Error('PHOTO_PROTOCOL_UNAVAILABLE');
+      if (operation.failed) throw operation.failed;
+      const buffer = await photo.blob.arrayBuffer();
+      updatePhoto(requestId, { phase: 'uploading', connectionMs: Math.round(performance.now() - startedAt),
+        uploadStartedAt: performance.now() });
+      photoStarted = true;
+      ws.send(JSON.stringify({ type: 'photo.start', request_id: requestId, byte_count: photo.byteCount, text }));
+      for (const frame of photoFrames(buffer)) {
+        while (ws.bufferedAmount > 65536 && ws.readyState === WebSocket.OPEN && !operation.failed) {
+          await new Promise((resolve) => setTimeout(resolve, 8));
+        }
+        if (operation.failed) throw operation.failed;
+        if (ws.readyState !== WebSocket.OPEN) throw new Error('PHOTO_DISCONNECTED');
+        ws.send(frame);
+        // Yield between photo frames so microphone callbacks keep their place on the socket.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      ws.send(JSON.stringify({ type: 'photo.end', request_id: requestId }));
+      setConnectionState('processing');
+      await acknowledged;
+      photoAccepted = true;
+    } catch (error) {
+      if (photoActivityRef.current?.phase !== 'stopped') updatePhoto(requestId, { phase: 'error' });
+      if (photoStarted && !photoAccepted && ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'photo.cancel', request_id: requestId }));
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+      operation.reject(new Error('PHOTO_DISCONNECTED'));
+      photoRequestRef.current = null;
+    }
+  }, [connectSocket, ensurePlaybackContext, stopPlayback, updatePhoto]);
+
   const toggleSpeakerMute = useCallback(() => {
     setSpeakerMuted((prev) => {
       const next = !prev;
@@ -819,6 +956,7 @@ export default function useLiveVoice({
 
   useEffect(() => {
     return () => {
+      photoRequestRef.current?.reject(new Error('PHOTO_DISCONNECTED'));
       manualCloseRef.current = true;
       clearTimeout(reconnectTimerRef.current);
       stopMicCapture(false);
@@ -891,6 +1029,7 @@ export default function useLiveVoice({
     latency,
     transcripts,
     toolTraces,
+    photoActivity,
     appendAgentMessage: (text) => mergeTranscript('agent', text, true),
     sampleAudioFrame,
     startMicrophone,
@@ -898,6 +1037,7 @@ export default function useLiveVoice({
     endSession,
     reconnect: connectSocket,
     sendTextCommand,
+    sendPhotoCommand,
     sendCandidateCommand,
     toggleSpeakerMute,
   };

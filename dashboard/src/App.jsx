@@ -49,7 +49,6 @@ import useLiveVoice from './features/voice/useLiveVoice';
 import TelemetryTab from './features/telemetry/TelemetryTab';
 import TransactionsTab from './features/transactions/TransactionsTab';
 import InventoryTab from './features/inventory/InventoryTab';
-import ExtractorTab from './features/extractor/ExtractorTab';
 
 import { tFor } from './i18n/translations';
 import { normalizeLaunchLanguage } from './components/auth/onboardingCopy';
@@ -352,8 +351,11 @@ export default function App() {
 
   const handleSavePreferences = async (prefs) => {
     const updated = await updatePreferences(prefs);
+    if (updated.preferred_language !== session?.preferred_language || updated.script_preference !== session?.script_preference) {
+      live.endSession();
+    }
     setSession((prev) => (prev ? { ...prev, ...updated } : prev));
-    setActionMessage({ type: 'success', text: t.account.savedSuccess });
+    setActionMessage({ type: 'success', text: tFor(normalizeLaunchLanguage(updated.preferred_language)).account.savedSuccess });
   };
 
   const handleLogout = async () => {
@@ -456,7 +458,7 @@ export default function App() {
       });
       setActionMessage({
         type: 'success',
-        text: isInventory ? 'Inventory updated' : t.review.statusSaved,
+        text: isInventory ? t.activity.statusStockAdded : t.review.statusSaved,
       });
       await fetchDashboardData();
     } catch (e) {
@@ -633,7 +635,7 @@ export default function App() {
         t={t}
       />
 
-      <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
+      <div className={`${mobileNavOpen ? 'hidden lg:flex' : 'flex'} flex-1 min-w-0 flex-col h-full overflow-hidden`}>
       <Header
         session={session}
         activeTab={activeTab}
@@ -746,21 +748,6 @@ export default function App() {
                   if (error.status === 409) await fetchDashboardData();
                   throw error;
                 }
-              }}
-              language={activeLanguage}
-              t={t}
-            />
-          )}
-
-          {activeTab === 'extract' && (
-            <ExtractorTab
-              session={session}
-              merchantId={MERCHANT_ID}
-              onExtractionSuccess={() => fetchDashboardData()}
-              onOpenVoiceReview={(candId) => {
-                setSelectedCandidateId(candId);
-                setSavedReceipt(null);
-                setActiveTab('voice');
               }}
               language={activeLanguage}
               t={t}
