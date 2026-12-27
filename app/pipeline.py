@@ -38,6 +38,7 @@ class PipelineService:
             media_bytes=media_bytes,
             mime_type=mime_type,
             track_duplicates=deduplicate,
+            defer_record=True,
         )
 
         if payload_meta.is_duplicate:
@@ -72,6 +73,8 @@ class PipelineService:
         validated_extraction = self.validator.validate_response(
             raw_extraction, current_merchant_id_or_name=current_name
         )
+        if deduplicate:
+            self.input_processor.record_processed(payload_meta.idempotency_key)
 
         return ProcessingResult(
             input_metadata=payload_meta,

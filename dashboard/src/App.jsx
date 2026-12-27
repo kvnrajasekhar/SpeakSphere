@@ -18,7 +18,6 @@ import {
   cancelCandidate,
   clarifyCandidate,
   confirmCandidate,
-  extractTransaction,
   fetchCandidates,
   fetchInventory,
   fetchParties,
@@ -73,6 +72,11 @@ export default function App() {
   const [inventory, setInventory] = useState([]);
   const [parties, setParties] = useState([]);
   const [transactions, setTransactions] = useState([]);
+  const [txnHasMore, setTxnHasMore] = useState(false);
+  const [loadingMoreTxns, setLoadingMoreTxns] = useState(false);
+  const txnSearchRef = useRef('');
+  const txnLimitRef = useRef(50);
+  const txnEpochRef = useRef(0);
   const [candidates, setCandidates] = useState([]);
   const [selectedCandidateId, setSelectedCandidateId] = useState('');
   const [validationByCandidate, setValidationByCandidate] = useState({});
@@ -143,22 +147,37 @@ export default function App() {
     const targetId = merchantId || MERCHANT_ID;
     if (!targetId) return;
 
+    const startEpoch = txnEpochRef.current;
     try {
       setRefreshing(true);
-      const [sum, inv, part, txns, cands] = await Promise.all([
+      const results = await Promise.allSettled([
         fetchSummary(targetId),
         fetchInventory(targetId),
         fetchParties(targetId),
-        fetchTransactions(targetId),
+        fetchTransactions(targetId, {
+          limit: Math.min(100, txnLimitRef.current),
+          offset: 0,
+          search: txnSearchRef.current,
+        }),
         fetchCandidates(targetId),
       ]);
+      const [sumRes, invRes, partRes, txnsRes, candsRes] = results;
 
-      if (sum) setSummary(sum);
-      if (inv) setInventory(inv);
-      if (part) setParties(part);
-      if (txns) setTransactions(txns);
-      if (cands) {
-        const mapped = cands.map((c) => {
+      if (sumRes.status === 'fulfilled' && sumRes.value) setSummary(sumRes.value);
+      if (invRes.status === 'fulfilled' && invRes.value) setInventory(invRes.value);
+      if (partRes.status === 'fulfilled' && partRes.value) setParties(partRes.value);
+      if (txnsRes.status === 'fulfilled' && txnsRes.value && txnEpochRef.current === startEpoch) {
+        setTransactions((prev) => {
+          if (txnLimitRef.current <= 100 || prev.length <= 100) return txnsRes.value;
+          const seen = new Set(txnsRes.value.map((r) => r.txn_id));
+          return [...txnsRes.value, ...prev.filter((r) => !seen.has(r.txn_id))];
+        });
+        if (txnLimitRef.current <= 100) {
+          setTxnHasMore(txnsRes.value.length >= Math.min(100, txnLimitRef.current));
+        }
+      }
+      if (candsRes.status === 'fulfilled' && candsRes.value) {
+        const mapped = candsRes.value.map((c) => {
           const status = candidateActionsRef.current.get(c.candidate_id);
           return ['POSTED', 'CANCELLED'].includes(status) ? { ...c, posting_status: status } : c;
         });
@@ -181,8 +200,55 @@ export default function App() {
           }
         }
       }
+      const failed = results.find((r) => r.status === 'rejected');
+      if (failed) {
+        setActionMessage({
+          type: 'error',
+          text: failed.reason?.message || 'Unable to refresh dashboard data. Tap Refresh to retry.',
+        });
+      }
     } finally {
       setRefreshing(false);
+    }
+  }, [MERCHANT_ID]);
+
+  const handleLoadMoreTransactions = useCallback(async (search = '') => {
+    if (!MERCHANT_ID || loadingMoreTxns) return;
+    setLoadingMoreTxns(true);
+    txnEpochRef.current += 1;
+    try {
+      const older = await fetchTransactions(MERCHANT_ID, {
+        limit: 50,
+        offset: transactions.length,
+        search,
+      });
+      setTransactions((prev) => {
+        const seen = new Set(prev.map((row) => row.txn_id));
+        const next = [...prev, ...older.filter((row) => !seen.has(row.txn_id))];
+        txnLimitRef.current = Math.max(50, next.length);
+        return next;
+      });
+      setTxnHasMore(older.length >= 50);
+    } catch (err) {
+      setActionMessage({ type: 'error', text: err.message || 'Unable to load older transactions.' });
+    } finally {
+      setLoadingMoreTxns(false);
+    }
+  }, [MERCHANT_ID, loadingMoreTxns, transactions.length]);
+
+  const handleSearchTransactions = useCallback(async (search = '') => {
+    if (!MERCHANT_ID) return;
+    txnSearchRef.current = search;
+    txnLimitRef.current = 50;
+    const reqEpoch = ++txnEpochRef.current;
+    try {
+      const rows = await fetchTransactions(MERCHANT_ID, { limit: 50, offset: 0, search });
+      if (txnEpochRef.current === reqEpoch) {
+        setTransactions(rows);
+        setTxnHasMore(rows.length >= 50);
+      }
+    } catch (err) {
+      setActionMessage({ type: 'error', text: err.message || 'Unable to search transactions.' });
     }
   }, [MERCHANT_ID]);
 
@@ -428,7 +494,7 @@ export default function App() {
           throw workflowErr;
         }
       } else {
-        result = await confirmCandidate(MERCHANT_ID, candidate.candidateId);
+        result = await confirmCandidate(MERCHANT_ID, candidate.candidateId, candidate.revision, requestId);
       }
 
       finishCandidate(candidate.candidateId, 'POSTED');
@@ -482,8 +548,10 @@ export default function App() {
 
   const handleCancelDraft = async (candidate) => {
     if (!lockCandidate(candidate.candidateId)) return;
+    const revision = candidate.revision || candidate.snapshot_sha256;
+    const requestId = getStableRequestId(candidate.candidateId, revision || 'cancel');
     try {
-      await cancelCandidate(MERCHANT_ID, candidate.candidateId);
+      await cancelCandidate(MERCHANT_ID, candidate.candidateId, revision, requestId);
       finishCandidate(candidate.candidateId, 'CANCELLED');
       setCandidates((prev) => prev.map((c) => c.candidate_id === candidate.candidateId ? { ...c, posting_status: 'CANCELLED' } : c));
       setActionMessage({ type: 'info', text: t.review.statusCancelled });
@@ -514,9 +582,9 @@ export default function App() {
     }
   };
 
-  const handleReviewCandidate = async (candidateId, candidateFacts, note) => {
+  const handleReviewCandidate = async (candidateId, candidateFacts, note, revision) => {
     try {
-      const data = await reviewCandidate(candidateId, candidateFacts, note);
+      const data = await reviewCandidate(candidateId, candidateFacts, note, revision);
       setActionMessage({
         type: 'info',
         text: data.review_resolved ? t.review.statusReady : data.detail || t.review.statusNeedsReview,
@@ -527,33 +595,6 @@ export default function App() {
       if (e.status === 409) {
         await fetchDashboardData();
       }
-    }
-  };
-
-  const handleFallbackTextSubmit = async (rawText) => {
-    try {
-      const data = await extractTransaction({
-        merchantId: MERCHANT_ID,
-        businessName: session?.business_name,
-        demoText: rawText,
-      });
-      const firstCand = data?.staged_candidates?.[0];
-      const firstTxn = data?.extraction?.transactions?.[0];
-      if (firstCand?.candidate_id) {
-        setSelectedCandidateId(firstCand.candidate_id);
-        setSavedReceipt(null);
-        const reply = firstTxn?.clarification_question || `${t.review.statusDraft}: ${firstCand.posting_status}`;
-        live.appendAgentMessage?.(reply);
-      } else if (firstTxn?.clarification_question) {
-        live.appendAgentMessage?.(firstTxn.clarification_question);
-      } else {
-        live.appendAgentMessage?.(t.voice.welcomeHint);
-      }
-      await fetchDashboardData();
-    } catch (err) {
-      const message = err.message || t.voice.errors.disconnected;
-      live.appendAgentMessage?.(message);
-      throw err;
     }
   };
 
@@ -681,7 +722,6 @@ export default function App() {
               onCancelDraft={handleCancelDraft}
               onClarifyCandidate={handleClarifyCandidate}
               onReviewCandidate={handleReviewCandidate}
-              onFallbackTextSubmit={handleFallbackTextSubmit}
               mobilePreviewOpen={mobilePreviewOpen}
               onToggleMobilePreview={setMobilePreviewOpen}
               language={activeLanguage}
@@ -724,6 +764,10 @@ export default function App() {
                 await fetchDashboardData();
               }}
               onCancelReversal={cancelReversal}
+              hasMoreTransactions={txnHasMore}
+              loadingMoreTransactions={loadingMoreTxns}
+              onLoadMoreTransactions={handleLoadMoreTransactions}
+              onSearchTransactions={handleSearchTransactions}
               language={activeLanguage}
               t={t}
             />

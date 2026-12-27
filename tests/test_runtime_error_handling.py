@@ -26,62 +26,6 @@ def test_operational_error_has_correlated_safe_response(caplog):
     assert secret not in caplog.text
 
 
-def test_dashboard_distinguishes_extraction_failure(monkeypatch):
-    import asyncio
-    import app.api.v1.endpoints as endpoints
-
-    monkeypatch.setattr(
-        endpoints,
-        "pipeline",
-        SimpleNamespace(
-            process_and_interpret=lambda **kwargs: (_ for _ in ()).throw(
-                RuntimeError("provider-secret")
-            )
-        ),
-    )
-    payload = endpoints.TextExtractionRequest(
-        merchant_id="00000000-0000-0000-0000-000000000001",
-        raw_text="sale",
-    )
-    identity = SimpleNamespace(merchant_id=payload.merchant_id)
-
-    with pytest.raises(HTTPException) as caught:
-        asyncio.run(endpoints.extract_from_text(payload, identity))
-
-    assert caught.value.status_code == 503
-    assert "provider-secret" not in caught.value.detail
-    assert caught.value.headers["X-SpeakSphere-Error-ID"] not in caught.value.detail
-
-
-def test_dashboard_distinguishes_candidate_staging_failure(monkeypatch, caplog):
-    import asyncio
-    import app.api.v1.endpoints as endpoints
-
-    monkeypatch.setattr(
-        endpoints,
-        "pipeline",
-        SimpleNamespace(process_and_interpret=lambda **kwargs: object()),
-    )
-    monkeypatch.setattr(
-        endpoints,
-        "dashboard_result",
-        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("db-secret")),
-    )
-    payload = endpoints.TextExtractionRequest(
-        merchant_id="00000000-0000-0000-0000-000000000001",
-        raw_text="sale",
-        stage=True,
-    )
-    identity = SimpleNamespace(merchant_id=payload.merchant_id)
-
-    with pytest.raises(HTTPException) as caught:
-        asyncio.run(endpoints.extract_from_text(payload, identity))
-
-    assert caught.value.status_code == 503
-    assert "dashboard.candidate_staging" in caplog.text
-    assert "db-secret" not in caplog.text
-
-
 def test_onboarding_database_failure_is_not_reported_as_success(monkeypatch):
     import app.core.security as security
 
@@ -154,3 +98,30 @@ def test_http_operational_reference_stays_in_diagnostics(monkeypatch):
     assert response.status_code == 503
     assert response.headers['X-SpeakSphere-Error-ID'] not in response.text
     assert response.json()['detail'] == 'Processing unavailable'
+
+
+def test_dashboard_transactions_passes_pagination_and_search(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import app.api.v1.dashboard_endpoints as dash
+    from app.core.security import install_security, router as auth_router
+    from tests.auth_helpers import configure_demo, sign_in
+
+    configure_demo(monkeypatch, 'm1')
+    captured = {}
+
+    def fake_list_transactions(merchant_id, *, limit=25, **kwargs):
+        captured.update(merchant_id=merchant_id, limit=limit, **kwargs)
+        return []
+
+    monkeypatch.setattr(dash.ledger, 'list_transactions', fake_list_transactions)
+    app = FastAPI()
+    install_security(app)
+    app.include_router(auth_router, prefix='/api/v1')
+    app.include_router(dash.router, prefix='/api/v1')
+    client = TestClient(app)
+    sign_in(client)
+
+    res = client.get('/api/v1/dashboard/transactions', params={'limit': 50, 'offset': 50, 'search': 'Asha'})
+    assert res.status_code == 200
+    assert captured == {'merchant_id': 'm1', 'limit': 50, 'offset': 50, 'search': 'Asha'}

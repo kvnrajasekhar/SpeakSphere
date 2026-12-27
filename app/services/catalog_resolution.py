@@ -208,8 +208,11 @@ def bind_catalog(conn, merchant_id, candidate):
         item.variant_id = str(row['variant_id'])
         item.variant_label = row['label']
         item.unit = row['unit']
-        if candidate.transaction_type.value == 'sale' and item.unit_price is None and row['default_unit_price'] is not None:
-            item.unit_price = float(row['default_unit_price'])
+        if candidate.transaction_type.value == 'sale' and item.unit_price is None:
+            if item.line_total is not None and item.quantity is not None and item.quantity > 0:
+                item.unit_price = float(rules.to_money(Decimal(str(item.line_total)) / rules.to_qty(item.quantity)))
+            elif row['default_unit_price'] is not None:
+                item.unit_price = float(row['default_unit_price'])
         if candidate.transaction_type.value == 'sale' and item.unit_price is not None:
             billed = rules.to_money(item.billed_unit_price if item.billed_unit_price is not None else item.unit_price)
             listed = row['default_unit_price']

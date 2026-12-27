@@ -124,8 +124,10 @@ class ConfirmationService:
         return None
 
     def resolve_review(self, merchant: AuthenticatedMerchant, candidate_id: str,
-                       corrected: TransactionCandidate, review_note: str) -> StoredCandidate:
+                       corrected: TransactionCandidate, review_note: str, *, expected_revision=None) -> StoredCandidate:
         row = self._owned(merchant, candidate_id)
+        if expected_revision is not None and str(row.revision) != str(expected_revision):
+            raise ConfirmationError("Candidate revision changed. Review again.")
         self._pending(row)
         if row.candidate.validation_status == "REJECTED":
             raise ConfirmationError("Rejected candidates cannot be posted. Submit a new candidate.")

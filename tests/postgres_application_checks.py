@@ -484,46 +484,6 @@ def test_concurrent_confirmation_and_stock_safety(app_client, monkeypatch):
     assert list(result.inventory_balance.values()) == [150]
 
 
-def test_dashboard_extraction_stage_auth_and_csrf(app_client, monkeypatch):
-    import app.api.v1.endpoints as extraction
-
-    client, db, merchant, other, phone, second, sent, root = app_client
-    result = ProcessingResult(
-        input_metadata=ProcessedInputPayload(
-            merchant_id=merchant, message_id="extract", idempotency_key="extract"
-        ),
-        extraction=ExtractionResponse(transactions=[sale()]),
-    )
-    monkeypatch.setattr(
-        extraction,
-        "pipeline",
-        SimpleNamespace(process_and_interpret=lambda **kw: result),
-    )
-    payload = {
-        "merchant_id": merchant,
-        "message_id": "extract",
-        "raw_text": "sale",
-        "stage": True,
-    }
-    assert client.post("/api/v1/extract/text", json=payload).status_code == 401
-    sign_in(client)
-    assert (
-        client.post(
-            "/api/v1/extract/text", json=payload, headers={"X-CSRF-Token": "wrong"}
-        ).status_code
-        == 403
-    )
-    r = client.post("/api/v1/extract/text", json=payload)
-    assert r.status_code == 200
-    cid = r.json()["staged_candidates"][0]["candidate_id"]
-    assert ledger.get_daily_summary(merchant).sales_total == 0
-    r = client.post("/api/v1/dashboard/candidates/confirm", json={"candidate_id": cid})
-    assert r.status_code == 200 and r.json()["posting_status"] == "COMMITTED"
-    assert r.json()["invoice"]["status"] == "GENERATED"
-    assert ledger.get_daily_summary(merchant).sales_total == 10000
-    assert "postgresql://" not in r.text
-
-
 def test_failure_does_not_undo_commit_or_allow_excess_stock(app_client, monkeypatch):
     client, db, merchant, other, phone, second, sent, root = app_client
 

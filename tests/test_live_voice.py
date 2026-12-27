@@ -374,3 +374,61 @@ def test_bad_photos_are_rejected_without_breaking_text_or_posting(client, monkey
         receive_type(ws, 'turn.complete')
         ws.send_json({'type': 'session.end'})
     service.handle_confirmation.assert_not_called()
+
+
+def test_revise_voice_draft_preserves_distinct_brands(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from app.schemas.transaction import LineItem, TransactionCandidate
+    from app.services.live_tools import LiveTools
+
+    v_nivea = '00000000-0000-0000-0000-000000000001'
+    v_himalaya = '00000000-0000-0000-0000-000000000002'
+    existing = TransactionCandidate(
+        schema_version='1.1',
+        transaction_type='sale',
+        buyer_name='Asha',
+        items=[
+            LineItem(item_name='Lip Balm', variant_id=v_nivea, variant_label='Nivea', quantity=1, unit='pieces', unit_price=120, line_total=120),
+            LineItem(item_name='Lip Balm', variant_id=v_himalaya, variant_label='Himalaya', quantity=1, unit='pieces', unit_price=80, line_total=80),
+        ],
+        total_amount=200,
+        amount_paid=200,
+        payment_status='paid',
+        validation_status='ACCEPTED',
+    )
+    stored = SimpleNamespace(
+        candidate_id='cand-1',
+        revision=1,
+        status='AWAITING_CONFIRMATION',
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+        candidate=existing,
+    )
+    captured = {}
+
+    class FakeLedger:
+        def replace_reviewed_candidate(self, merchant_id, cid, rev, tx, note, clock):
+            captured['tx'] = tx
+            return SimpleNamespace(candidate_id=cid, revision=2)
+
+    svc = SimpleNamespace(
+        _owned=lambda merchant, cid: stored,
+        clock=lambda: datetime.now(timezone.utc),
+        ledger=FakeLedger(),
+    )
+    monkeypatch.setattr('app.services.live_tools.get_confirmation_service', lambda: svc)
+
+    tools = LiveTools('m1', 'conv-1', lambda *a, **kw: None)
+    tools._active_inventory_op['op-1'] = 'cand-1'
+    followup = TransactionCandidate(
+        schema_version='1.1',
+        transaction_type='sale',
+        buyer_name='Asha',
+        items=[LineItem(item_name='Lip Balm', variant_id=v_himalaya, variant_label='Himalaya', quantity=2, unit='pieces', unit_price=80, line_total=160)],
+        total_amount=280,
+        amount_paid=280,
+        payment_status='paid',
+    )
+    tools._stage_or_revise_sync(followup, 'op-1', 'fallback')
+    assert len(captured['tx'].items) == 2
+    assert {i.variant_id: i.quantity for i in captured['tx'].items} == {v_nivea: 1, v_himalaya: 2}

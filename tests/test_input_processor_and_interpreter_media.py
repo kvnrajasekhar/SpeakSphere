@@ -307,3 +307,38 @@ def test_orchestrator_does_not_false_cancel_or_invoice_on_payment_text(monkeypat
     assert len(captured_raw) == 1
     assert ledger.get_candidate("m_test", staged.candidate_id).status == "AWAITING_CONFIRMATION"
     assert "Cancelled" not in (outbound.text_content or "")
+
+
+def test_pipeline_allows_retry_after_interpreter_failure_and_expires_ttl(monkeypatch):
+    import app.services.input_processor as ip_mod
+    from app.schemas.transaction import ExtractionResponse
+
+    pipe = PipelineService.__new__(PipelineService)
+    pipe.input_processor = InputProcessor(ttl_seconds=60)
+    calls = {"n": 0}
+
+    def flaky_interpret(**kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("temporary-gemini-error")
+        return ExtractionResponse(transactions=[])
+
+    pipe.interpreter = SimpleNamespace(interpret=flaky_interpret)
+    pipe.validator = SimpleNamespace(validate_response=lambda resp, **kw: resp)
+
+    with pytest.raises(RuntimeError, match="temporary-gemini-error"):
+        pipe.process_and_interpret(merchant_id="m1", message_id="msg_retry", raw_text="sold 1 soap")
+
+    # Retry with the same message_id must succeed instead of being marked duplicate.
+    res = pipe.process_and_interpret(merchant_id="m1", message_id="msg_retry", raw_text="sold 1 soap")
+    assert res.input_metadata.is_duplicate is False
+
+    # Subsequent duplicate within TTL is detected.
+    dup = pipe.process_and_interpret(merchant_id="m1", message_id="msg_retry", raw_text="sold 1 soap")
+    assert dup.input_metadata.is_duplicate is True
+
+    # After TTL expires, the same key is accepted again.
+    now = ip_mod.time.monotonic()
+    monkeypatch.setattr(ip_mod.time, "monotonic", lambda: now + 120)
+    after_ttl = pipe.process_and_interpret(merchant_id="m1", message_id="msg_retry", raw_text="sold 1 soap")
+    assert after_ttl.input_metadata.is_duplicate is False

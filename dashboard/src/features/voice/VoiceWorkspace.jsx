@@ -343,7 +343,10 @@ export default function VoiceWorkspace({
                     onClick={async () => {
                       setMobileBannerBusy(true);
                       try {
-                        await onCancelDraft?.({ candidateId: activeCandidate.candidate_id });
+                        await onCancelDraft?.({
+                          candidateId: activeCandidate.candidate_id,
+                          revision: activeCandidate.revision || activeCandidate.snapshot_sha256,
+                        });
                       } finally {
                         setMobileBannerBusy(false);
                       }

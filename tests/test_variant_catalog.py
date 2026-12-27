@@ -111,3 +111,79 @@ def test_price_ambiguity_is_not_arbitrary():
         'default_unit_price':Decimal(price)} for price in ['500','550']]
     with pytest.raises(ledger.rules._Hold,match='Which brand/type'):
         choose_variant(variants,LineItem(item_name='Shirt',unit_price=450,unit='pieces'),'sale')
+
+
+def test_bind_catalog_derives_unit_price_from_line_total_before_catalog_default(monkeypatch):
+    from app.services.catalog_resolution import bind_catalog
+    from app.schemas.transaction import TransactionCandidate
+
+    monkeypatch.setattr(
+        'app.services.catalog_resolution.resolve_item',
+        lambda conn, mid, item, kind: {
+            'product_name': 'Soap',
+            'variant_id': '00000000-0000-0000-0000-000000000010',
+            'label': 'Dove',
+            'unit': 'pieces',
+            'default_unit_price': Decimal('50.00'),
+        },
+    )
+    cand = TransactionCandidate(
+        schema_version='1.1',
+        transaction_type='sale',
+        buyer_name='Raju',
+        items=[LineItem(item_name='Soap', quantity=2, unit='pieces', unit_price=None, line_total=90)],
+        total_amount=90,
+        amount_paid=90,
+        payment_status='paid',
+    )
+    bound = bind_catalog(None, 'm1', cand)
+    assert bound.items[0].billed_unit_price == 45.0
+    assert bound.items[0].line_total == 100.0
+    assert bound.discount_amount == 10.0
+
+
+def test_stock_warnings_turns_item_edit_required_into_warning(monkeypatch):
+    from app.services.catalog_resolution import CatalogClarification
+    from app.services.postgres_ledger import stock_warnings
+    from app.schemas.transaction import TransactionCandidate
+
+    def raise_edit(*args, **kwargs):
+        raise CatalogClarification('ITEM_EDIT_REQUIRED', 'This brand already exists. Use Edit item to change its selling price or purchase cost.')
+
+    monkeypatch.setattr('app.services.catalog_resolution.resolve_item', raise_edit)
+    cand = TransactionCandidate(
+        schema_version='1.1',
+        transaction_type='stock_added',
+        items=[LineItem(item_name='Lip Balm', variant_label='Nivea', quantity=5, unit='pieces', unit_price=0, default_unit_price=130)],
+    )
+    warnings = stock_warnings(None, {'id': 'm1', 'stock_policy': 'WARN_ALLOW'}, cand)
+    assert len(warnings) == 1
+    assert warnings[0]['code'] == 'ITEM_EDIT_REQUIRED'
+    assert warnings[0]['blocked'] is True
+
+
+def test_fractional_invoice_item_rounds_half_up_to_match_ledger():
+    from pdf_service.generate_invoice import InvoiceItem
+
+    item = InvoiceItem(
+        name="Sugar",
+        quantity=Decimal("0.333"),
+        unit="kg",
+        unit_price=Decimal("49.99"),
+        line_total=Decimal("16.65"),
+    )
+    assert item.line_total == Decimal("16.65")
+
+
+def test_invoice_item_name_retains_brand_without_duplication():
+    from types import SimpleNamespace
+    from app.services.postgres_ledger import _invoice_item_name
+
+    assert _invoice_item_name(
+        SimpleNamespace(item_name="Lip Balm", variant_label=None),
+        {"label": "Nivea"},
+    ) == "Lip Balm (Nivea)"
+    assert _invoice_item_name(
+        SimpleNamespace(item_name="Lip Balm", variant_label="Unbranded"),
+        {"label": "Unbranded"},
+    ) == "Lip Balm"

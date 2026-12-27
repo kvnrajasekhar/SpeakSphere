@@ -6,8 +6,8 @@ export async function fetchSummary(merchantId) {
       params: { merchant_id: merchantId },
     });
     return data;
-  } catch {
-    return null;
+  } catch (err) {
+    throw toApiError(err, 'Unable to load business summary.');
   }
 }
 
@@ -17,8 +17,8 @@ export async function fetchInventory(merchantId) {
       params: { merchant_id: merchantId },
     });
     return Array.isArray(data) ? data : [];
-  } catch {
-    return [];
+  } catch (err) {
+    throw toApiError(err, 'Unable to load inventory.');
   }
 }
 
@@ -28,19 +28,22 @@ export async function fetchParties(merchantId) {
       params: { merchant_id: merchantId },
     });
     return Array.isArray(data) ? data : [];
-  } catch {
-    return [];
+  } catch (err) {
+    throw toApiError(err, 'Unable to load customers.');
   }
 }
 
-export async function fetchTransactions(merchantId, limit = 50) {
+export async function fetchTransactions(merchantId, opts = 50) {
+  const { limit = 50, offset = 0, search = '' } =
+    typeof opts === 'number' ? { limit: opts } : opts || {};
   try {
-    const { data } = await apiClient.get('/api/v1/dashboard/transactions', {
-      params: { merchant_id: merchantId, limit },
-    });
+    const params = { merchant_id: merchantId, limit };
+    if (offset > 0) params.offset = offset;
+    if (search && search.trim()) params.search = search.trim();
+    const { data } = await apiClient.get('/api/v1/dashboard/transactions', { params });
     return Array.isArray(data) ? data : [];
-  } catch {
-    return [];
+  } catch (err) {
+    throw toApiError(err, 'Unable to load transactions.');
   }
 }
 
@@ -50,8 +53,8 @@ export async function fetchCandidates(merchantId) {
       params: { merchant_id: merchantId },
     });
     return Array.isArray(data) ? data : [];
-  } catch {
-    return [];
+  } catch (err) {
+    throw toApiError(err, 'Unable to load pending drafts.');
   }
 }
 
@@ -73,12 +76,14 @@ export async function updateInventory(variantId, payload) {
   }
 }
 
-export async function confirmCandidate(merchantId, candidateId) {
+export async function confirmCandidate(merchantId, candidateId, revision, requestId) {
   try {
     const { data } = await apiClient.post('/api/v1/dashboard/candidates/confirm', {
       merchant_id: merchantId,
       candidate_id: candidateId,
+      revision: String(revision || ''),
       confirmed_by: merchantId,
+      source_event_id: requestId || `dashboard:confirm:${candidateId}:${revision}`,
     });
     return data;
   } catch (err) {
@@ -86,13 +91,14 @@ export async function confirmCandidate(merchantId, candidateId) {
   }
 }
 
-export async function cancelCandidate(merchantId, candidateId) {
+export async function cancelCandidate(merchantId, candidateId, revision, requestId) {
   try {
     const { data } = await apiClient.post('/api/v1/dashboard/candidates/cancel', {
       merchant_id: merchantId,
       candidate_id: candidateId,
+      revision: String(revision || ''),
       confirmed_by: merchantId,
-      source_event_id: `dashboard:cancel:${candidateId}`,
+      source_event_id: requestId || `dashboard:cancel:${candidateId}:${revision}`,
     });
     return data;
   } catch (err) {
@@ -112,11 +118,12 @@ export async function clarifyCandidate(candidateId, answer, revision) {
   }
 }
 
-export async function reviewCandidate(candidateId, candidateFacts, note) {
+export async function reviewCandidate(candidateId, candidateFacts, note, revision) {
   try {
     const { data } = await apiClient.post(`/api/v1/dashboard/candidates/${encodeURIComponent(candidateId)}/review`, {
       candidate: candidateFacts,
       note,
+      revision: String(revision || ''),
     });
     return data;
   } catch (err) {
@@ -125,10 +132,21 @@ export async function reviewCandidate(candidateId, candidateFacts, note) {
 }
 
 export async function fetchInvoicePdfBlob(txnId) {
-  try {
-    const response = await apiClient.get(`/api/v1/dashboard/transactions/${encodeURIComponent(txnId)}/invoice`, {
+  const encodedId = encodeURIComponent(txnId);
+  const fetchArtifact = () =>
+    apiClient.get(`/api/v1/workflow/invoices/${encodedId}/pdf`, {
       responseType: 'blob',
     });
+  try {
+    let response;
+    try {
+      response = await fetchArtifact();
+    } catch (err) {
+      const status = err?.response?.status;
+      if (status !== 404 && status !== 409) throw err;
+      await apiClient.post(`/api/v1/workflow/invoices/${encodedId}/retry`);
+      response = await fetchArtifact();
+    }
     const disposition = response.headers?.['content-disposition'] || '';
     const match = disposition.match(/filename="?([^";]+)"?/i);
     return {
@@ -137,31 +155,5 @@ export async function fetchInvoicePdfBlob(txnId) {
     };
   } catch (err) {
     throw toApiError(err, 'Invoice unavailable');
-  }
-}
-
-export async function extractTransaction({ merchantId, businessName, audioFile, demoText }) {
-  const fields = {
-    merchant_id: merchantId,
-    message_id: crypto.randomUUID(),
-    merchant_business_name: businessName || 'My Business',
-    stage: true,
-  };
-
-  try {
-    if (audioFile) {
-      const form = new FormData();
-      Object.entries(fields).forEach(([k, v]) => form.append(k, String(v)));
-      form.append('file', audioFile);
-      const { data } = await apiClient.post('/api/v1/extract/media', form);
-      return data;
-    }
-    const { data } = await apiClient.post('/api/v1/extract/text', {
-      ...fields,
-      raw_text: demoText,
-    });
-    return data;
-  } catch (err) {
-    throw toApiError(err, 'Extraction failed');
   }
 }

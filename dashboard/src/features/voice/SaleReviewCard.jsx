@@ -330,7 +330,8 @@ export default function SaleReviewCard({
       await onReviewCandidate(
         active.candidateId,
         updated,
-        reviewNote.trim() || 'Reviewed in SpeakSphere workspace'
+        reviewNote.trim() || 'Reviewed in SpeakSphere workspace',
+        active.revision
       );
       setIsEditing(false);
     } finally {

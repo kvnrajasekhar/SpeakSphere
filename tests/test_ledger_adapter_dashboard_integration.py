@@ -123,16 +123,16 @@ def test_dashboard_endpoints_against_ledger(db, mid, client):
     assert {x["candidate_id"]: x["posting_status"] for x in c} == {st.candidate_id: "PENDING_CONFIRMATION", nr.candidate_id: "NEEDS_REVIEW"}
 
     # NEEDS_REVIEW candidate cannot be confirmed from the dashboard
-    assert client.post("/dashboard/candidates/confirm", json={"candidate_id": nr.candidate_id}).status_code == 409
-    r = client.post("/dashboard/candidates/confirm", json={"candidate_id": st.candidate_id, "source_event_id": "dash-1"})
+    assert client.post("/dashboard/candidates/confirm", json={"candidate_id": nr.candidate_id, "revision": str(nr.revision), "source_event_id": "dash-nr"}).status_code == 409
+    r = client.post("/dashboard/candidates/confirm", json={"candidate_id": st.candidate_id, "revision": str(st.revision), "source_event_id": "dash-1"})
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["posting_status"] == "COMMITTED" and body["txn_id"] and body["credit_outstanding"] == 3000.0
     assert body["invoice"]["status"] == "GENERATED"                     # post-commit side effect, outside the DB txn
-    again = client.post("/dashboard/candidates/confirm", json={"candidate_id": st.candidate_id, "source_event_id": "dash-2"})
+    again = client.post("/dashboard/candidates/confirm", json={"candidate_id": st.candidate_id, "revision": str(st.revision), "source_event_id": "dash-2"})
     assert again.status_code == 200 and again.json()["txn_id"] == body["txn_id"]       # replay, no 2nd posting
     assert count(db, mid, "transactions") == 1
-    assert client.post("/dashboard/candidates/cancel", json={"candidate_id": nr.candidate_id}).json()["posting_status"] == "CANCELLED"
+    assert client.post("/dashboard/candidates/cancel", json={"candidate_id": nr.candidate_id, "revision": str(nr.revision), "source_event_id": "dash-cancel"}).json()["posting_status"] == "CANCELLED"
 
     s = client.get("/dashboard/summary").json()
     assert s["sales_total"] == 10000.0 and s["cash_received"] == 7000.0 and s["credit_extended"] == 3000.0
@@ -150,7 +150,7 @@ def test_dashboard_requires_session_and_ignores_foreign_merchant(db, mid, client
     assert anon.get("/dashboard/summary").status_code == 401
     assert client.get("/dashboard/summary", params={"merchant_id": "+910000000009"}).status_code == 403
     st = ledger.stage_candidate(mid, "wamid.DB3", sale(), db=db)
-    assert client.post("/dashboard/candidates/confirm", json={"candidate_id": st.candidate_id, "merchant_id": "+910000000009"}).status_code == 403
+    assert client.post("/dashboard/candidates/confirm", json={"candidate_id": st.candidate_id, "revision": str(st.revision), "source_event_id": "dash-3", "merchant_id": "+910000000009"}).status_code == 403
     no_csrf = TestClient(client.app, cookies=client.cookies)
-    assert no_csrf.post("/dashboard/candidates/confirm", json={"candidate_id": st.candidate_id}).status_code == 403
+    assert no_csrf.post("/dashboard/candidates/confirm", json={"candidate_id": st.candidate_id, "revision": str(st.revision), "source_event_id": "dash-4"}).status_code == 403
     assert count(db, mid, "transactions") == 0

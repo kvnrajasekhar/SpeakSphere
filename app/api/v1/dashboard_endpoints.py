@@ -98,13 +98,20 @@ def get_dashboard_transactions(
     merchant_id: Optional[str] = Query(None),
     identity: SessionIdentity = Depends(dashboard_identity),
     limit: int = Query(25, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    search: Optional[str] = Query(None, max_length=120),
 ):
     """
     Lists committed transactions from canonical ledger.
     """
     merchant_id = identity.merchant_id
     try:
-        txns = ledger.list_transactions(merchant_id=merchant_id, limit=limit)
+        kwargs = {}
+        if offset:
+            kwargs["offset"] = offset
+        if search and search.strip():
+            kwargs["search"] = search.strip()
+        txns = ledger.list_transactions(merchant_id=merchant_id, limit=limit, **kwargs)
         return _to_json_compatible(txns)
     except Exception as exc:
         raise unavailable(logger, "dashboard.transactions", exc, "Dashboard operation failed") from None
@@ -134,8 +141,9 @@ def get_dashboard_candidates(
 class ActionCandidateRequest(BaseModel):
     merchant_id: Optional[str] = None  # Compatibility check only; never authorizes.
     candidate_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    revision: str = Field(min_length=1, max_length=128)
     confirmed_by: Optional[str] = None  # Deprecated; identity comes from session.
-    source_event_id: Optional[str] = Field(default=None, max_length=256)
+    source_event_id: str = Field(min_length=1, max_length=256, pattern=r".*\S.*")
     reason: Optional[str] = None
 
 
@@ -146,7 +154,7 @@ def _action(payload, identity, action):
     merchant = AuthenticatedMerchant(identity.merchant_id)
     try:
         result = handle_confirmation(merchant, payload.candidate_id, action,
-            payload.source_event_id or f"dashboard:{uuid4().hex}")
+            payload.source_event_id, expected_revision=payload.revision)
         if action == "cancel":
             return {"posting_status": result}
         response = _to_json_compatible(result)
@@ -183,6 +191,7 @@ from pdf_service.gcs_store import GCSArtifactStore
 class ReviewRequest(BaseModel):
     candidate: TransactionCandidate
     note: str = Field(min_length=1)
+    revision: str = Field(min_length=1, max_length=128)
 
 
 class ClarificationReply(BaseModel):
@@ -329,7 +338,7 @@ def review_candidate(candidate_id: str, payload: ReviewRequest,
                      identity: SessionIdentity = Depends(dashboard_identity)):
     try:
         row = get_confirmation_service().resolve_review(AuthenticatedMerchant(identity.merchant_id),
-            candidate_id, payload.candidate, payload.note)
+            candidate_id, payload.candidate, payload.note, expected_revision=payload.revision)
     except ConfirmationError as exc:
         raise HTTPException(409, str(exc)) from exc
     return {"candidate_id": row.candidate_id, "review_resolved": row.review_resolved}

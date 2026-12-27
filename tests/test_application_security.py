@@ -30,7 +30,8 @@ def test_all_dashboard_reads_require_verified_session(secure_client, path):
 @pytest.mark.parametrize("action", ["confirm", "cancel"])
 def test_dashboard_mutations_require_session_and_csrf(secure_client, action):
     url = "/api/v1/dashboard/candidates/" + action
-    payload = dict(merchant_id="+919876543210", confirmed_by="+919876543210", candidate_id="cand_test")
+    payload = dict(merchant_id="+919876543210", confirmed_by="+919876543210", candidate_id="cand_test",
+                   revision="rev-1", source_event_id="req-1")
     assert secure_client.post(url, json=payload).status_code == 401
     login = sign_in(secure_client)
     assert secure_client.post(url, json=payload, headers={"X-CSRF-Token": "wrong"}).status_code == 403
@@ -94,3 +95,20 @@ def test_access_log_query_redaction():
         ("client", "GET", "/webhook?hub.verify_token=never-log-me", "1.1", 403), None)
     assert NoQueryAccessLog().filter(record)
     assert "never-log-me" not in record.getMessage()
+
+
+def test_revocation_check_and_logout_fail_closed_on_postgres_error(secure_client, monkeypatch):
+    import app.core.security as security
+
+    sign_in(secure_client)
+    monkeypatch.setattr(security.settings, "DATABASE_BACKEND", "postgres")
+    monkeypatch.setattr(security.settings, "DATABASE_URL", "postgresql://invalid")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("db-down")
+
+    monkeypatch.setattr(security.psycopg, "connect", boom)
+    # Protected endpoint must fail closed (503) when revocation state cannot be checked.
+    assert secure_client.get("/api/v1/dashboard/summary").status_code == 503
+    # Durable logout must report 503 when revocation persistence fails.
+    assert secure_client.post("/api/v1/auth/logout").status_code == 503

@@ -42,10 +42,9 @@ def _is_session_revoked(session_id: str | None, merchant_id: str | None) -> bool
                 if row:
                     REVOKED_SESSIONS.add(session_id)
                     return True
-        except psycopg.errors.UndefinedTable:
-            return False
-        except Exception:
-            return False
+        except Exception as exc:
+            logger.warning("Session revocation check failed (%s)", type(exc).__name__)
+            raise HTTPException(503, "Session verification unavailable") from None
     return False
 
 
@@ -68,6 +67,7 @@ def _revoke_session(session_id: str | None, merchant_id: str | None) -> None:
                 )
         except Exception as exc:
             logger.warning("Failed to persist session revocation (%s)", type(exc).__name__)
+            raise HTTPException(503, "Unable to complete durable logout") from None
 
 
 def normalize_phone(phone: str) -> str:

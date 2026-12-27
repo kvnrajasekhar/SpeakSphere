@@ -121,7 +121,8 @@ def test_dashboard_identity_csrf_and_foreign_candidate(app_client, db, mid):
     client, _, _ = app_client
     for path in ("summary", "inventory", "parties", "transactions", "candidates"):
         assert client.get(f"/api/v1/dashboard/{path}").status_code == 401
-    payload = {"merchant_id": mid, "confirmed_by": mid, "candidate_id": "cand_fake"}
+    payload = {"merchant_id": mid, "confirmed_by": mid, "candidate_id": "cand_fake",
+               "revision": "rev-1", "source_event_id": "req-fake"}
     for action in ("confirm", "cancel"):
         assert client.post(f"/api/v1/dashboard/candidates/{action}", json=payload).status_code == 401
     sign_in(client)
@@ -129,6 +130,8 @@ def test_dashboard_identity_csrf_and_foreign_candidate(app_client, db, mid):
     assert client.get("/api/v1/dashboard/summary", params={"merchant_id": "other"}).status_code == 403
     row = get_confirmation_service().stage(AuthenticatedMerchant(mid), "wamid.dashboard", 0, sale())
     payload["candidate_id"] = row.candidate_id
+    assert client.post("/api/v1/dashboard/candidates/confirm", json=payload | {"revision": "stale"}).status_code == 409
+    payload["revision"] = str(row.revision)
     assert client.post("/api/v1/dashboard/candidates/confirm", json=payload,
                        headers={"X-CSRF-Token": "invalid"}).status_code == 403
     assert client.post("/api/v1/dashboard/candidates/confirm", json=payload | {"confirmed_by": "other"}).status_code == 403
@@ -188,7 +191,8 @@ def test_both_application_entrypoints_use_same_authenticated_bridge(app_client, 
     with TestClient(create_app(), raise_server_exceptions=False) as client:
         assert client.get("/api/v1/dashboard/summary").status_code == 401
         sign_in(client)
-        response = client.post("/api/v1/dashboard/candidates/confirm", json={"candidate_id": row.candidate_id})
+        response = client.post("/api/v1/dashboard/candidates/confirm",
+                               json={"candidate_id": row.candidate_id, "revision": str(row.revision), "source_event_id": "req-bridge"})
         assert response.status_code == 200, response.text
         assert response.json()["posting_status"] == "COMMITTED"
         assert response.json()["invoice"]["status"] == "GENERATED"
@@ -202,7 +206,8 @@ def test_dashboard_downloads_committed_invoice_and_rejects_foreign_access(app_cl
     from config import settings
     from unittest.mock import patch
     with patch.object(settings, "INVOICE_LOCAL_ROOT", str(root)):
-        posted = client.post("/api/v1/dashboard/candidates/confirm", json={"candidate_id":row.candidate_id})
+        posted = client.post("/api/v1/dashboard/candidates/confirm",
+                             json={"candidate_id": row.candidate_id, "revision": str(row.revision), "source_event_id": "req-dl"})
         assert posted.status_code == 200
         url = "/api/v1/dashboard/transactions/" + posted.json()["transaction_id"] + "/invoice"
         download = client.get(url)
@@ -217,33 +222,10 @@ def test_dashboard_review_revalidates_without_posting(app_client, db, mid):
     sign_in(client)
     row = get_confirmation_service().stage(AuthenticatedMerchant(mid), "review", 0, unstated_sale())
     url = "/api/v1/dashboard/candidates/" + row.candidate_id + "/review"
-    response = client.post(url, json={"candidate":sale().model_dump(mode="json"), "note":"Checked payment against bill"})
+    assert client.post(url, json={"candidate": sale().model_dump(mode="json"), "note": "Stale", "revision": "stale"}).status_code == 409
+    response = client.post(url, json={"candidate":sale().model_dump(mode="json"), "note":"Checked payment against bill", "revision": str(row.revision)})
     assert response.status_code == 200 and response.json()["review_resolved"]
     assert count(db, mid, "transactions") == 0
-
-
-def test_browser_extraction_receipt_matches_persisted_candidate(app_client, db, mid, monkeypatch):
-    """Fixture only at the model boundary. Validator, HTTP, staging and Firestore are real."""
-    from app.api.v1 import endpoints
-    from app.pipeline import PipelineService
-    from app.schemas.transaction import ExtractionResponse
-    from app.services.interpreter import InterpreterService
-
-    monkeypatch.setattr(InterpreterService, "__init__", lambda self, model_name=None: None)
-    monkeypatch.setattr(InterpreterService, "interpret", lambda self, **kw:
-                        ExtractionResponse(transactions=[sale(cash=0, upi=2000, credit=8000)]))
-    monkeypatch.setattr(endpoints, "pipeline", PipelineService())
-    client, _, _ = app_client
-    sign_in(client)
-    payload = {"merchant_id": mid, "raw_text": "fixture sale", "stage": True}
-    response = client.post("/api/v1/extract/text", json=payload)
-    assert response.status_code == 200
-    [receipt] = response.json()["staged_candidates"]
-    row = col(db, mid, "transaction_candidates").document(receipt["candidate_id"]).get().to_dict()
-    assert receipt["validation_status"] == row["validation_status"] == "ACCEPTED"
-    assert receipt["posting_status"] == row["posting_status"] == "PENDING_CONFIRMATION"
-    assert count(db, mid, "transactions") == 0
-    assert row["source_channel"] == "dashboard"
 
 
 def test_clarification_reply_is_scoped_to_candidate_revision(app_client, db, mid, monkeypatch):

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
   RotateCcw,
@@ -22,19 +22,35 @@ export default function TransactionsTab({
   onStageReversal,
   onConfirmReversal,
   onCancelReversal,
+  hasMoreTransactions = false,
+  loadingMoreTransactions = false,
+  onLoadMoreTransactions,
+  onSearchTransactions,
   language = 'en',
   t,
 }) {
   const [searchQuery, setSearchQuery] = useState('');
+  const searchMountedRef = useRef(false);
+  useEffect(() => {
+    if (!searchMountedRef.current) {
+      searchMountedRef.current = true;
+      return;
+    }
+    if (!onSearchTransactions) return;
+    const timer = setTimeout(() => {
+      onSearchTransactions(searchQuery);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery, onSearchTransactions]);
   const [showInventoryEntries, setShowInventoryEntries] = useState(false);
   const [approvingId, setApprovingId] = useState('');
   const [cancellingId, setCancellingId] = useState('');
 
-  const handleCancelStaged = async (candidateId) => {
+  const handleCancelStaged = async (candidateId, revision) => {
     if (!onCancelDraft || !candidateId || cancellingId === candidateId) return;
     setCancellingId(candidateId);
     try {
-      await onCancelDraft({ candidateId });
+      await onCancelDraft({ candidateId, revision });
     } finally {
       setCancellingId('');
     }
@@ -257,7 +273,7 @@ export default function TransactionsTab({
                       <button
                         type="button"
                         disabled={cancellingId === cand.candidate_id}
-                        onClick={() => handleCancelStaged(cand.candidate_id)}
+                        onClick={() => handleCancelStaged(cand.candidate_id, cand.revision || cand.snapshot_sha256)}
                         className="min-h-[40px] px-3.5 py-2 rounded-lg border border-borderLight bg-surface hover:bg-canvas text-ink text-sm font-medium disabled:opacity-50"
                       >
                         {t.voice?.cancelBtn || 'Cancel'}
@@ -267,6 +283,18 @@ export default function TransactionsTab({
                 </div>
               );
             })}
+            {hasMoreTransactions && onLoadMoreTransactions && (
+              <div className="pt-2 flex justify-center">
+                <button
+                  type="button"
+                  disabled={loadingMoreTransactions}
+                  onClick={() => onLoadMoreTransactions(searchQuery)}
+                  className="min-h-[44px] px-5 py-2 rounded-lg border border-stoneBorder bg-surface hover:bg-surfaceHover text-ink text-sm font-medium disabled:opacity-50"
+                >
+                  {loadingMoreTransactions ? 'Loading…' : 'Load older transactions'}
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -312,7 +340,7 @@ export default function TransactionsTab({
                       <button
                         type="button"
                         disabled={isCancelling}
-                        onClick={() => handleCancelStaged(cand.candidate_id)}
+                        onClick={() => handleCancelStaged(cand.candidate_id, cand.revision || cand.snapshot_sha256)}
                         className="min-h-[40px] px-3.5 py-2 rounded-lg border border-borderLight bg-surface hover:bg-canvas text-ink text-sm font-medium disabled:opacity-50"
                       >
                         {t.voice?.cancelBtn || 'Cancel'}
@@ -322,6 +350,18 @@ export default function TransactionsTab({
                 </div>
               );
             })}
+            {hasMoreTransactions && onLoadMoreTransactions && (
+              <div className="pt-2 flex justify-center">
+                <button
+                  type="button"
+                  disabled={loadingMoreTransactions}
+                  onClick={() => onLoadMoreTransactions(searchQuery)}
+                  className="min-h-[44px] px-5 py-2 rounded-lg border border-stoneBorder bg-surface hover:bg-surfaceHover text-ink text-sm font-medium disabled:opacity-50"
+                >
+                  {loadingMoreTransactions ? 'Loading…' : 'Load older transactions'}
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -477,6 +517,18 @@ export default function TransactionsTab({
                 </article>
               );
             })}
+            {hasMoreTransactions && onLoadMoreTransactions && (
+              <div className="pt-2 flex justify-center">
+                <button
+                  type="button"
+                  disabled={loadingMoreTransactions}
+                  onClick={() => onLoadMoreTransactions(searchQuery)}
+                  className="min-h-[44px] px-5 py-2 rounded-lg border border-stoneBorder bg-surface hover:bg-surfaceHover text-ink text-sm font-medium disabled:opacity-50"
+                >
+                  {loadingMoreTransactions ? 'Loading…' : 'Load older transactions'}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

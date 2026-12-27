@@ -297,12 +297,25 @@ def catalog_preflight(merchant_id, candidate, *, db=None):
 def stock_warnings(conn, merchant, snapshot):
     if snapshot.transaction_type.value not in ('sale', 'stock_added', 'stock_adjustment'):
         return []
-    from app.services.catalog_resolution import resolve_item
+    from app.services.catalog_resolution import CatalogClarification, resolve_item
     grouped = {}
+    warnings = []
     for item in snapshot.items:
         if item.quantity is None:
             continue
-        product = resolve_item(conn, str(merchant['id']), item, snapshot.transaction_type.value)
+        try:
+            product = resolve_item(conn, str(merchant['id']), item, snapshot.transaction_type.value)
+        except (CatalogClarification, rules._Hold) as exc:
+            warnings.append({
+                'item_name': item.item_name,
+                'variant_id': item.variant_id,
+                'variant_label': item.variant_label,
+                'unit': item.unit,
+                'code': getattr(exc, 'status', 'REVIEW_REQUIRED'),
+                'blocked': True,
+                'message': str(exc),
+            })
+            continue
         key = str(product['variant_id'])
         if key not in grouped:
             row = conn.execute('''SELECT quantity_on_hand FROM variant_inventory_balances
@@ -312,7 +325,6 @@ def stock_warnings(conn, merchant, snapshot):
                 'available': row['quantity_on_hand'] if row else Decimal(0),
                 'requested': Decimal(0), 'reorder_level': product['reorder_level']}
         grouped[key]['requested'] += rules.to_qty(item.quantity)
-    warnings = []
     for row in grouped.values():
         is_sale = snapshot.transaction_type.value == 'sale'
         row['projected'] = row['available'] - row['requested'] if is_sale else row['available'] + row['requested']
@@ -418,6 +430,13 @@ def _catalog(conn, merchant_id, plan, *, snapshot, preview=False):
             else:
                 raise
     return resolved, party
+
+
+def _invoice_item_name(line, product):
+    brand = (product.get("label") or line.variant_label or "").strip()
+    if brand and brand.casefold() != "unbranded" and brand.casefold() not in line.item_name.casefold():
+        return f"{line.item_name} ({brand})"
+    return line.item_name
 
 
 def _inventory_deltas(plan, products):
@@ -604,7 +623,7 @@ def _confirm_and_commit(
                     tid,
                     p["id"],
                     p["variant_id"],
-                    line.item_name,
+                    _invoice_item_name(line, p),
                     abs(line.quantity),
                     line.unit or p["unit"],
                     line.unit_price,
@@ -708,13 +727,13 @@ def _confirm_and_commit(
                     Jsonb(
                         [
                             {
-                                "name": l.item_name,
+                                "name": _invoice_item_name(l, products[index]),
                                 "quantity": str(l.quantity),
                                 "unit": l.unit or "pieces",
                                 "unit_price": str(l.unit_price),
                                 "line_total": str(l.line_total),
                             }
-                            for l in plan.lines
+                            for index, l in enumerate(plan.lines)
                         ]
                     ),
                     subtotal,
@@ -897,13 +916,18 @@ def get_transaction(merchant_id, txn_id, *, db=None):
         return _transaction_read(conn, merchant_id, row)
 
 
-def list_transactions(merchant_id, *, intent=None, limit=25, db=None):
+def list_transactions(merchant_id, *, intent=None, limit=25, offset=0, search=None, db=None):
+    q = f"%{search.strip()}%" if search and search.strip() else None
     with (db or get_db()).transaction(merchant_id) as conn:
         _merchant(conn, merchant_id)
         rows = conn.execute(
-            """SELECT * FROM transactions WHERE merchant_id=%s AND intent<>'OPENING_BALANCE'
-            AND (%s::text IS NULL OR intent=%s) ORDER BY committed_at DESC LIMIT %s""",
-            (merchant_id, intent, intent, limit),
+            """SELECT t.* FROM transactions t WHERE t.merchant_id=%s AND t.intent<>'OPENING_BALANCE'
+            AND (%s::text IS NULL OR t.intent=%s)
+            AND (%s::text IS NULL OR t.intent ILIKE %s OR t.business_date::text ILIKE %s
+                OR EXISTS (SELECT 1 FROM parties p WHERE p.merchant_id=t.merchant_id AND p.id=t.party_id AND p.display_name ILIKE %s)
+                OR EXISTS (SELECT 1 FROM transaction_items ti WHERE ti.merchant_id=t.merchant_id AND ti.transaction_id=t.id AND ti.item_description ILIKE %s))
+            ORDER BY t.committed_at DESC LIMIT %s OFFSET %s""",
+            (merchant_id, intent, intent, q, q, q, q, q, limit, offset),
         ).fetchall()
         return [_transaction_read(conn, merchant_id, r) for r in rows]
 

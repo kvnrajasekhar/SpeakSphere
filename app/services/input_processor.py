@@ -1,6 +1,6 @@
 import time
 from pathlib import Path
-from typing import Optional, Set, Tuple, Union
+from typing import Dict, Optional, Tuple, Union
 from app.schemas.transaction import ProcessedInputPayload
 from app.utils.media import compute_payload_fingerprint, detect_mime_type, detect_mime_type_from_bytes
 
@@ -12,10 +12,23 @@ class InputProcessor:
     - Prevents duplicate requests (Idempotency check)
     """
 
-    def __init__(self, ttl_seconds: int = 86400):
+    def __init__(self, ttl_seconds: int = 86400, max_entries: int = 4096):
         # In-memory deduplication cache (backend can plug in Redis / DB here)
-        self._processed_keys: Set[str] = set()
+        self._processed_keys: Dict[str, float] = {}
         self.ttl_seconds = ttl_seconds
+        self.max_entries = max_entries
+
+    def _prune_expired(self, now: float) -> None:
+        expired = [k for k, exp in self._processed_keys.items() if exp <= now]
+        for k in expired:
+            del self._processed_keys[k]
+
+    def record_processed(self, idempotency_key: str) -> None:
+        now = time.monotonic()
+        self._prune_expired(now)
+        if idempotency_key not in self._processed_keys and len(self._processed_keys) >= self.max_entries:
+            self._processed_keys.pop(next(iter(self._processed_keys)), None)
+        self._processed_keys[idempotency_key] = now + self.ttl_seconds
 
     def process(
         self,
@@ -26,6 +39,7 @@ class InputProcessor:
         media_bytes: Optional[bytes] = None,
         mime_type: Optional[str] = None,
         track_duplicates: bool = True,
+        defer_record: bool = False,
     ) -> Tuple[ProcessedInputPayload, Optional[bytes], Optional[str]]:
         """
         Process incoming merchant message and return normalized payload.
@@ -59,9 +73,11 @@ class InputProcessor:
             message_id=message_id,
         )
 
-        is_dup = track_duplicates and idempotency_key in self._processed_keys
-        if track_duplicates and not is_dup:
-            self._processed_keys.add(idempotency_key)
+        now = time.monotonic()
+        self._prune_expired(now)
+        is_dup = track_duplicates and self._processed_keys.get(idempotency_key, 0.0) > now
+        if track_duplicates and not is_dup and not defer_record:
+            self.record_processed(idempotency_key)
 
         # Classify input media type
         if file_bytes:

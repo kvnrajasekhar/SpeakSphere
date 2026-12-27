@@ -1,6 +1,6 @@
 """Committed-sale PDF generation, independent of ledger writes and Meta delivery."""
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
@@ -36,7 +36,8 @@ class InvoiceItem(BaseModel):
 
     @model_validator(mode="after")
     def reconcile(self):
-        if self.quantity * self.unit_price - self.discount != self.line_total:
+        expected = (self.quantity * self.unit_price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) - self.discount
+        if expected != self.line_total:
             raise ValueError("Committed item amounts do not reconcile")
         return self
 

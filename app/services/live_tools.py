@@ -15,6 +15,12 @@ from app.services.catalog_resolution import CatalogClarification
 _INVENTORY_TYPES = (TransactionType.STOCK_ADDED, TransactionType.STOCK_ADJUSTMENT)
 
 
+def _item_merge_key(item):
+    if item.variant_id:
+        return ('vid', str(item.variant_id))
+    return ('name', item.item_name.casefold(), (item.variant_label or '').strip().casefold())
+
+
 class LiveTools:
     def __init__(self, merchant_id, conversation_id, emit):
         self.merchant_id, self.conversation_id, self.emit = merchant_id, conversation_id, emit
@@ -98,11 +104,11 @@ class LiveTools:
             if existing.status == 'AWAITING_CONFIRMATION' and existing.expires_at > svc.clock():
                 facts = existing.candidate.model_dump()
                 facts.update(candidate.model_dump(exclude_unset=True, exclude_none=True))
-                old_items = {item.item_name.casefold(): item for item in existing.candidate.items}
+                old_items = {_item_merge_key(item): item for item in existing.candidate.items}
                 if candidate.items:
-                    merged = {name: item.model_dump() for name, item in old_items.items()}
+                    merged = {key: item.model_dump() for key, item in old_items.items()}
                     for item in candidate.items:
-                        key = item.item_name.casefold()
+                        key = _item_merge_key(item)
                         merged[key] = {**merged.get(key, {}), **item.model_dump(exclude_unset=True, exclude_none=True)}
                     facts['items'] = list(merged.values())
                 facts.update(validation_status='ACCEPTED', requires_review=False, validation_warnings=[],
