@@ -1,18 +1,17 @@
 # SpeakSphere
 
-SpeakSphere is a merchant transaction prototype for Indian MSMEs. The current application accepts text and uploaded media, uses Gemini to propose transaction candidates, and requires a merchant to review and confirm a candidate before PostgreSQL posting. The React dashboard shows transactions, balances, and inventory; a confirmed sale can produce a basic PDF invoice.
-
-The planned first milestone is a live voice sale with automatic product and variant detection, a visible stock change, exact candidate confirmation, and a basic invoice. **That journey is not implemented yet.** The repository still contains legacy transport and phone-scoped onboarding code. The development handoff in the adjacent `Ideation` folder records the agreed target and open decisions.
+SpeakSphere is a merchant transaction and inventory assistant for Indian MSMEs. The application supports live bidirectional voice and photo chat (Gemini Live via ADK/WebSocket), deterministic business validation, explicit merchant review and confirmation, and atomic PostgreSQL posting. The React dashboard shows transactions, balances, inventory variants, and durable basic PDF invoices.
 
 ## Current behavior
 
-- PostgreSQL is the local ledger backend. A Firestore adapter remains for legacy regression checks.
-- Sale, payment, journal, and inventory records are posted together after candidate confirmation. Repeating confirmation returns the recorded result.
-- Inventory is tracked per product. There is no `product_variants` table or browser live-audio session.
-- The PDF is a **basic invoice** generated after commit; it is not a certified GST invoice or KMS-signed document.
-- A sale from a blank catalog or without prior positive stock is currently held, including under `WARN_ALLOW`. The planned negative-stock warning policy needs implementation.
+- **PostgreSQL ledger:** PostgreSQL is the primary ledger backend (`models/postgres_schema.sql` + `models/migrations/`). A Firestore adapter remains for legacy emulator checks.
+- **Live voice & photo chat:** Authenticated browser sessions connect over `/api/v1/voice/live` (`app/api/v1/live_endpoints.py`, `app/services/live_agent.py`) to stream PCM audio, text, and JPEG photos into one conversation.
+- **Variant-aware inventory:** Products are tracked per variant (`product_variants` + `variant_inventory_balances`) with brand/type resolution, reorder thresholds, and revision-checked edits.
+- **Negative-stock policy:** `BLOCK_NEGATIVE` blocks sales with insufficient stock; `WARN_ALLOW` surfaces explicit stock warnings and requires owner confirmation before posting.
+- **Atomic posting & undo:** Sale, payment, journal, and inventory movements commit together after explicit confirmation with revision checks. The latest unreversed transaction can be undone via a staged reversal.
+- **Basic PDF invoice:** Confirmed sales enqueue durable PDF generation (`app/services/invoice_worker.py`, `/api/v1/workflow/invoices/*`); it is a **basic invoice**, not a certified GST invoice or KMS-signed document.
 
-[Recorded checks and limits](docs/TESTING.md) describe the previous local verification. They do not establish that this checkout or a hosted deployment currently passes.
+[Recorded checks and limits](docs/TESTING.md) and [TASK_LOG.md](TASK_LOG.md) distinguish local verification from hosted Cloud Run / Cloud SQL deployment checks.
 
 ## Local setup
 
