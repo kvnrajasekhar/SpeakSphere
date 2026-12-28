@@ -10,6 +10,7 @@ It is made for shops that sell on udhaar (customer credit), take split cash and 
 
 - **Sales by voice, text or photo:** record items, price, discount, and cash, UPI, bank or credit payments in one conversation.
 - **Customer balances:** see what each customer owes and record repayments.
+- **Customers with the same name:** a phone number keeps two people called Ravi apart. The assistant asks which one before it records credit, and the owner can edit the number later.
 - **Credit limits:** the owner sets daily and monthly credit limits per customer. A sale over a limit waits for the owner's separate approval.
 - **PDF invoices:** download or share a basic invoice for each confirmed sale. It is not a certified GST invoice.
 - **Undo:** reverse the latest saved entry. The original record stays in the ledger.

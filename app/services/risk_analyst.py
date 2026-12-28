@@ -44,7 +44,7 @@ def _limit_kind(amount, limit):
 
 def _credit_alerts(conn, merchant_id, today):
     rows = conn.execute(
-        """SELECT p.id,p.display_name,p.credit_limit,b.udhaar_balance FROM parties p JOIN party_balances b
+        """SELECT p.id,p.display_name,p.phone_e164,p.credit_limit,b.udhaar_balance FROM parties p JOIN party_balances b
         ON b.merchant_id=p.merchant_id AND b.party_id=p.id
         WHERE p.merchant_id=%s ORDER BY b.udhaar_balance DESC""",
         (merchant_id,),
@@ -54,16 +54,17 @@ def _credit_alerts(conn, merchant_id, today):
     alerts = []
     for row in rows:
         limit, balance = row["credit_limit"], row["udhaar_balance"]
+        customer = f"{row['display_name']} ({row['phone_e164'][-4:]})" if row["phone_e164"] else row["display_name"]
         kind = _limit_kind(balance, limit) if limit is not None else None
         if kind:
-            alerts.append({"id": f"credit-{row['id']}", "kind": kind, "customer": row["display_name"],
+            alerts.append({"id": f"credit-{row['id']}", "kind": kind, "customer": customer,
                            "balance": balance, "limit": limit})
         for period, period_limit in periods:
             amount = given.get(row["id"], {}).get(period, Decimal(0))
             kind = _limit_kind(amount, period_limit)
             if kind:
                 alerts.append({"id": f"credit-{period.lower()}-{row['id']}", "kind": kind, "period": period,
-                               "customer": row["display_name"], "credit_given": amount, "limit": period_limit})
+                               "customer": customer, "credit_given": amount, "limit": period_limit})
     return alerts
 
 
@@ -153,7 +154,8 @@ def explain(alerts: list[dict], language: str, *, client=None) -> dict:
         if safe.get("customer"):
             safe["customer"] = names.setdefault(safe["customer"], f"Customer {len(names) + 1}")
         sent.append(safe)
-    response = (client or _client()).models.generate_content(
+    client = client or _client()  # An unnamed client closes its connection before the request is sent.
+    response = client.models.generate_content(
         model=settings.ANALYST_MODEL,
         contents=json.dumps(sent, default=str, ensure_ascii=False),
         config=types.GenerateContentConfig(

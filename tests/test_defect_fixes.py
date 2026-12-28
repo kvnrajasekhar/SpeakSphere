@@ -184,6 +184,7 @@ def test_manual_inventory_adjust_endpoint(dashboard_client, monkeypatch):
 
 def test_sale_clarifications_reuse_one_draft_and_preserve_known_item_facts(monkeypatch):
     monkeypatch.setattr('app.services.postgres_ledger.catalog_preflight', lambda m, c: (c, []))
+    monkeypatch.setattr('app.services.postgres_ledger.customer_preflight', lambda m, c: c)
     from app.services.confirmation import ConfirmationService
     from tests.confirmation_stub import LedgerStub
     store = LedgerStub()

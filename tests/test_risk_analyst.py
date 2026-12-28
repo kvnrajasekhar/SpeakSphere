@@ -1,7 +1,9 @@
 """Risk alerts and credit pause against the opt-in disposable PostgreSQL DB; Carbon is stubbed."""
 from datetime import datetime, timedelta
 from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+from threading import Thread
 from types import SimpleNamespace
 
 import pytest
@@ -134,7 +136,8 @@ def test_over_limit_below_cost_and_duplicate_alerts(account):
     post(db, mid, credit_sale(), 'one', approve=True)
     with db.transaction(mid) as conn:
         conn.execute('UPDATE product_variants SET unit_cost=70000 WHERE merchant_id=%s', (mid,))
-    second = post(db, mid, credit_sale(), 'two', approve=True)
+    same = credit_sale().model_copy(update={'customer_id': ledger.list_parties(mid, db=db)[0]['party_id']})
+    second = post(db, mid, same, 'two', approve=True)
     alerts = {a['kind']: a for a in risk_analyst.risk_alerts(mid, db=db)}
     assert set(alerts) == {'OVER_LIMIT', 'BELOW_COST', 'POSSIBLE_DUPLICATE'}
     assert alerts['OVER_LIMIT']['credit_given'] == 118000
@@ -210,3 +213,34 @@ def test_risk_alert_routes(monkeypatch):
     assert client.post(f'{url}/explain', json={'language': 'en'}).status_code == 503
     rows.clear()
     assert client.post(f'{url}/explain', json={'language': 'en'}).json()['alerts'] == {}
+
+
+def test_explain_sends_the_request_through_its_own_client(monkeypatch):
+    """A stubbed client hid a closed connection once, so this uses the real one against a local server."""
+    class Carbon(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers['Content-Length']))
+            text = json.dumps({'summary': 'Customer 1 is over.', 'alerts': [
+                {'id': '1', 'risk': 'high', 'explanation': 'Over the limit.', 'action': 'Collect first.'}]})
+            body = json.dumps({'candidates': [{'content': {'role': 'model', 'parts': [{'text': text}]}}]}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(('127.0.0.1', 0), Carbon)
+    Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv('ANALYST_API_KEY', 'test-key')
+    monkeypatch.setenv('GOOGLE_GEMINI_BASE_URL', f'http://127.0.0.1:{server.server_port}')
+    monkeypatch.setenv('NO_PROXY', '127.0.0.1')
+    try:
+        brief = risk_analyst.explain([{'id': 'credit-1', 'kind': 'OVER_LIMIT', 'customer': 'Sudhakar'}], 'en')
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert brief['summary'] == 'Sudhakar is over.'
+    assert brief['alerts']['credit-1']['action'] == 'Collect first.'

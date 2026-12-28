@@ -21,11 +21,22 @@ import ChatComposer from './ChatComposer';
 import PhotoMessage from './PhotoMessage';
 import { formatAudioSeconds, formatBytes, formatInr } from '../../i18n/translations';
 
+// A step may wait for a confirmation only while its draft is open. Repeats of one step show once.
+function visibleSteps(traces, pending) {
+  const open = new Set(pending.map((c) => c.candidate_id));
+  return traces
+    .filter((step) => step.phase !== 'confirmation_required' || open.has(step.candidateId))
+    .filter((step, i, steps) => (step.candidateId
+      ? !steps.slice(i + 1).some((later) => later.candidateId === step.candidateId)
+      : steps[i + 1]?.tool !== step.tool));
+}
+
 export default function VoiceWorkspace({
   candidateActions = new Map(),
   live,
   inventory = [],
   candidates = [],
+  parties = [],
   selectedCandidateId,
   onSelectCandidate,
   validationByCandidate,
@@ -51,6 +62,7 @@ export default function VoiceWorkspace({
   const pending = candidates.filter(
     (c) => ['PENDING_CONFIRMATION', 'NEEDS_REVIEW'].includes(c.posting_status)
   );
+  const steps = visibleSteps(live.toolTraces, pending);
   const activeCandidate =
     pending.find((c) => c.candidate_id === selectedCandidateId) || pending[0] || null;
   const activeRev = activeCandidate?.revision || activeCandidate?.snapshot_sha256 || '';
@@ -113,6 +125,7 @@ export default function VoiceWorkspace({
               <SaleReviewCard
                 candidateActions={candidateActions}
                 candidates={candidates}
+                parties={parties}
                 selectedCandidateId={selectedCandidateId}
                 onSelectCandidate={onSelectCandidate}
                 validationByCandidate={validationByCandidate}
@@ -236,12 +249,12 @@ export default function VoiceWorkspace({
               )}
 
               {/* Tool Actions Card */}
-              {live.toolTraces.length > 0 && (
+              {steps.length > 0 && (
                 <div className="bg-surface border border-stoneBorder rounded-2xl p-3 space-y-2 ss-msg-enter">
-                  {live.toolTraces.slice(-4).map((tr, idx) => {
+                  {steps.slice(-4).map((tr, idx) => {
                     const toolLabel = t.voice.tools[tr.tool] || tr.tool;
                     const phaseLabel = t.voice.phases[tr.phase] || tr.phase;
-                    const done = tr.phase === 'completed' || tr.phase === 'finished';
+                    const done = ['completed', 'finished', 'saved'].includes(tr.phase);
                     return (
                       <div key={tr.id} className="flex items-center justify-between gap-2 text-xs border-l-2 border-tealBrand pl-2.5">
                         <span className="font-medium text-ink">
@@ -563,17 +576,17 @@ export default function VoiceWorkspace({
                     )
                   )}
 
-                  {live.toolTraces.length > 0 && (
+                  {steps.length > 0 && (
                     <div className="flex flex-col items-start space-y-1.5 ss-msg-enter">
                       <div className="flex items-center gap-2 text-sm font-semibold text-ink">
                         <BrandMark size={22} />
                         <span>{t.voice.actionsTitle}</span>
                       </div>
                       <div className="w-full max-w-[92%] bg-surface border border-stoneBorder rounded-2xl p-4 space-y-2.5">
-                        {live.toolTraces.slice(-5).map((tr, idx) => {
+                        {steps.slice(-5).map((tr, idx) => {
                           const toolLabel = t.voice.tools[tr.tool] || tr.tool;
                           const phaseLabel = t.voice.phases[tr.phase] || tr.phase;
-                          const done = tr.phase === 'completed' || tr.phase === 'finished';
+                          const done = ['completed', 'finished', 'saved'].includes(tr.phase);
                           return (
                             <div
                               key={tr.id}
@@ -615,6 +628,7 @@ export default function VoiceWorkspace({
             <SaleReviewCard
               candidateActions={candidateActions}
               candidates={candidates}
+              parties={parties}
               selectedCandidateId={selectedCandidateId}
               onSelectCandidate={onSelectCandidate}
               validationByCandidate={validationByCandidate}

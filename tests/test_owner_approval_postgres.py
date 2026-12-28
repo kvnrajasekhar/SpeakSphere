@@ -54,8 +54,8 @@ def test_below_cost_approval_and_policy_change(account):
 def test_split_credit_requires_exact_owner_policy_ack(account):
     _,db,mid,_=account
     with db.transaction(mid) as conn:
-        conn.execute("INSERT INTO parties(merchant_id,display_name,party_type,credit_limit) VALUES(%s,'Buyer','CUSTOMER',100)",(mid,))
-    candidate=type(sale()).model_validate({**sale().model_dump(),'buyer_name':'Buyer','amount_paid':500,
+        buyer=conn.execute("INSERT INTO parties(merchant_id,display_name,party_type,credit_limit) VALUES(%s,'Buyer','CUSTOMER',100) RETURNING id",(mid,)).fetchone()['id']
+    candidate=type(sale()).model_validate({**sale().model_dump(),'buyer_name':'Buyer','customer_id':str(buyer),'amount_paid':500,
         'credit_amount':420,'payment_status':'partial',
         'payments':[{'method':'cash','amount':200},{'method':'upi','amount':300}]})
     staged=ledger.stage_candidate(mid,'credit-split',candidate,source_channel='DASHBOARD',db=db)

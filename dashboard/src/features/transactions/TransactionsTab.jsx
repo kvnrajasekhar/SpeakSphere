@@ -17,6 +17,7 @@ export default function TransactionsTab({
   transactions = [],
   candidates = [],
   parties = [],
+  onPartySaved,
   validationByCandidate = {},
   onApproveException,
   onCancelDraft,
@@ -431,6 +432,7 @@ export default function TransactionsTab({
                         {t.activity.partyLabel}:{' '}
                         <span className="text-ink font-medium">
                           {txn.party_name || t.review.walkIn}
+                          {txn.party_phone ? ` (${txn.party_phone.slice(-4)})` : ''}
                         </span>
                         {' · '}
                         <span>{txn.business_date || '—'}</span>
@@ -537,7 +539,7 @@ export default function TransactionsTab({
 
       <aside className="lg:col-span-1 space-y-6">
         <RiskAlerts refreshKey={dataVersion} language={language} t={t} />
-        <CounterpartyUdhaar parties={parties} language={language} t={t} />
+        <CounterpartyUdhaar parties={parties} onSaved={onPartySaved} language={language} t={t} />
       </aside>
     </div>
   );

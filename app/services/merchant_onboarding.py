@@ -751,7 +751,8 @@ class MerchantOnboardingService:
                 "'shop name is Sivasai Textiles in Guntur' means business_name='Sivasai Textiles' "
                 "and address='Guntur, Andhra Pradesh'."
             )
-            response = get_genai_client().models.generate_content(
+            client = get_genai_client()  # An unnamed client closes its connection before the request is sent.
+            response = client.models.generate_content(
                 model=settings.EXTRACTOR_MODEL or "gemini-3.8-flash",
                 contents=[prompt, text],
                 config=types.GenerateContentConfig(

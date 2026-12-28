@@ -10,6 +10,7 @@ from app.services.confirmation import AuthenticatedMerchant, ConfirmationError, 
 from app.services.persistence import ledger
 from app.services.validator import BusinessValidator
 from app.services.catalog_resolution import CatalogClarification, combine_lines, draft_matches, normalize_bill
+from app.services.customer_identity import keep_same_customer
 
 
 _INVENTORY_TYPES = (TransactionType.STOCK_ADDED, TransactionType.STOCK_ADJUSTMENT)
@@ -54,7 +55,8 @@ class LiveTools:
 
     async def commit_transaction(self, candidate_id: str, revision: str) -> dict:
         """Request explicit authenticated client confirmation after exact read-back. This model tool cannot post."""
-        await self.emit({'type':'tool_trace','tool':'commit_transaction','phase':'confirmation_required'})
+        await self.emit({'type':'tool_trace','tool':'commit_transaction','phase':'confirmation_required',
+                         'candidate_id':candidate_id})
         return {'status':'CONFIRMATION_REQUIRED','candidate_id':candidate_id,'revision':revision,
                 'message':'Read back the candidate; the owner must confirm through the application.'}
 
@@ -150,6 +152,12 @@ class LiveTools:
                                    'or ask the merchant to press Cancel draft on the screen.'}
         return op_key, removed, None
 
+    def _bind_customer(self, candidate):
+        if not (candidate.buyer_name or candidate.buyer_phone or candidate.customer_id):
+            return candidate
+        from app.services.postgres_ledger import customer_preflight
+        return customer_preflight(self.merchant_id, candidate)
+
     def _stage_or_revise_sync(self, candidate: TransactionCandidate, op_key: str | None, fallback_source_id: str,
                               removed=frozenset()):
         svc = get_confirmation_service()
@@ -176,7 +184,9 @@ class LiveTools:
                 facts.update(validation_status='ACCEPTED', requires_review=False, validation_warnings=[],
                              missing_fields=[], needs_clarification=candidate.needs_clarification,
                              clarification_question=candidate.clarification_question)
+                facts.update(keep_same_customer(existing.candidate, candidate))
                 tx = BusinessValidator.validate_candidate(TransactionCandidate.model_validate(facts))
+                tx = self._bind_customer(tx)
                 return svc.ledger.replace_reviewed_candidate(
                     self.merchant_id, existing_cid, existing.revision, tx,
                     'Voice transaction clarification', svc.clock(),
@@ -187,7 +197,7 @@ class LiveTools:
             source_id = f'voice:{self.conversation_id}:{op_key}:after:{existing_cid}'
         else:
             source_id = f'voice:{self.conversation_id}:{op_key}' if op_key else fallback_source_id
-        candidate = BusinessValidator.validate_candidate(candidate)
+        candidate = self._bind_customer(BusinessValidator.validate_candidate(candidate))
         row = svc.stage(merchant, source_id, 0, candidate)
         if op_key:
             self._active_inventory_op[op_key] = row.candidate_id
@@ -262,6 +272,9 @@ class LiveTools:
             if is_bill and not (row.candidate.invoice_number and row.candidate.supplier_name):
                 result['notice'] = ('The supplier name or bill number is missing, so a repeat of this bill cannot be detected. '
                                     'Ask for it once, and tell the merchant if the bill has none.')
+            if row.candidate.credit_amount and not row.candidate.customer_id and row.candidate.buyer_name:
+                result['notice'] = ('This is a new customer. ' + ('' if row.candidate.buyer_phone else
+                    'Ask for their phone number once, so another customer with this name is not mixed up. The merchant may skip it.'))
             await self.emit(result)
             await self.emit({
                 'type': 'tool_trace',

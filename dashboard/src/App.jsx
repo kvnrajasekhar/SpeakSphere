@@ -373,6 +373,15 @@ export default function App() {
     return () => clearInterval(interval);
   }, [session, MERCHANT_ID, fetchDashboardData, onboardingActive]);
 
+  // The chat step that waits for a confirmation shows what happened to its draft.
+  const { settleDraft } = live;
+  useEffect(() => {
+    candidateActions.forEach((status, id) => {
+      if (status === 'POSTED') settleDraft(id, 'saved');
+      if (status === 'CANCELLED') settleDraft(id, 'cancelled');
+    });
+  }, [candidateActions, settleDraft]);
+
   const handleGoogleLogin = async (credential) => {
     try {
       setLoginError('');
@@ -715,6 +724,7 @@ export default function App() {
               live={live}
               inventory={inventory}
               candidates={candidates}
+              parties={parties}
               selectedCandidateId={selectedCandidateId}
               onSelectCandidate={setSelectedCandidateId}
               validationByCandidate={validationByCandidate}
@@ -749,6 +759,7 @@ export default function App() {
               transactions={transactions}
               candidates={candidates}
               parties={parties}
+              onPartySaved={() => fetchDashboardData()}
               validationByCandidate={validationByCandidate}
               onApproveException={handleApproveException}
               onCancelDraft={handleCancelDraft}

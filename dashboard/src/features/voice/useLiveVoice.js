@@ -442,6 +442,7 @@ export default function useLiveVoice({
             id: `${item.tool}-${item.phase}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             tool: item.tool,
             phase: item.phase || 'started',
+            candidateId: item.candidate_id || '',
             durationMs: item.duration_ms ?? null,
             ts: Date.now(),
           });
@@ -449,6 +450,13 @@ export default function useLiveVoice({
       }
       return next.slice(-40);
     });
+  }, []);
+
+  const settleDraft = useCallback((candidateId, phase) => {
+    const waiting = (step) => step.candidateId === candidateId && step.phase === 'confirmation_required';
+    setToolTraces((prev) => (prev.some(waiting)
+      ? prev.map((step) => (waiting(step) ? { ...step, tool: 'draft', phase } : step))
+      : prev));
   }, []);
 
   const archiveConnectionCounters = useCallback(() => {
@@ -1100,6 +1108,7 @@ export default function useLiveVoice({
     stopMicrophone,
     endSession,
     clearChat,
+    settleDraft,
     reconnect: connectSocket,
     sendTextCommand,
     sendPhotoCommand,

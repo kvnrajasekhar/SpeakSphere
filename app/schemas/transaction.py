@@ -52,6 +52,9 @@ class TransactionCandidate(BaseModel):
         description="Classified business intent: sale, purchase, payment_received, payment_made, stock_added, stock_adjustment, query, unknown"
     )
     buyer_name: Optional[str] = Field(default=None, description="Customer / party name if mentioned")
+    buyer_phone: Optional[str] = Field(default=None, max_length=32, description="Customer mobile number exactly as the merchant said it, 10 digits. It separates customers who share a name")
+    customer_id: Optional[str] = Field(default=None, pattern=r'^[0-9a-fA-F-]{36}$', description="Saved customer the merchant chose, copied from CUSTOMER_REQUIRED choices. Never guess it")
+    new_customer: bool = Field(default=False, description="True only after the merchant said this is a new customer, not a saved one with the same name")
     supplier_name: Optional[str] = Field(default=None, description="Supplier / vendor name if purchase or bill")
     invoice_number: Optional[str] = Field(default=None, description="Invoice or bill number if present")
     supplier_bill: bool = Field(default=False, description="True when stock_added comes from a supplier's bill to this shop")

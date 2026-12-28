@@ -33,6 +33,15 @@ export async function fetchParties(merchantId) {
   }
 }
 
+export async function savePartyPhone(partyId, phone) {
+  try {
+    const { data } = await apiClient.post(`/api/v1/dashboard/parties/${encodeURIComponent(partyId)}/phone`, { phone });
+    return data;
+  } catch (err) {
+    throw toApiError(err, 'Unable to save the phone number.');
+  }
+}
+
 export async function fetchCreditLimits() {
   try {
     const { data } = await apiClient.get('/api/v1/dashboard/credit-limits');

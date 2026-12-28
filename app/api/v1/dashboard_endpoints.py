@@ -93,6 +93,24 @@ def get_dashboard_parties(
         raise unavailable(logger, "dashboard.parties", exc, "Dashboard operation failed") from None
 
 
+class PartyPhone(BaseModel):
+    model_config = {"extra": "forbid"}
+    phone: str = Field(min_length=1, max_length=32)
+
+
+@router.post("/parties/{party_id}/phone", summary="Set a Customer's Phone Number")
+def set_party_phone(party_id: UUID, payload: PartyPhone, identity: SessionIdentity = Depends(dashboard_identity)):
+    from app.services.customer_identity import CustomerClarification
+    try:
+        return ledger.set_party_phone(identity.merchant_id, party_id, payload.phone)
+    except CustomerClarification as exc:
+        raise HTTPException(status_code=409 if exc.status == "CUSTOMER_EXISTS" else 422, detail=str(exc)) from None
+    except ledger_rules.PartyNotFoundError:
+        raise HTTPException(status_code=404, detail="Customer not found") from None
+    except Exception as exc:
+        raise unavailable(logger, "dashboard.party_phone", exc, "Unable to save the phone number") from None
+
+
 class CreditLimits(BaseModel):
     """New credit one customer may take before the owner must approve. None means no limit."""
     model_config = {"extra": "forbid"}

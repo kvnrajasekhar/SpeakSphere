@@ -441,6 +441,7 @@ def test_bad_photos_are_rejected_without_breaking_text_or_posting(client, monkey
 
 
 def test_revise_voice_draft_preserves_distinct_brands(monkeypatch):
+    monkeypatch.setattr('app.services.postgres_ledger.customer_preflight', lambda m, c: c)
     from datetime import datetime, timedelta, timezone
     from types import SimpleNamespace
     from app.schemas.transaction import LineItem, TransactionCandidate

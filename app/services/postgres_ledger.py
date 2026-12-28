@@ -359,6 +359,21 @@ def catalog_preflight(merchant_id, candidate, *, db=None):
         return bound, stock_warnings(conn, merchant, bound)
 
 
+def customer_preflight(merchant_id, candidate, *, db=None):
+    """The draft with its customer fixed. Raises when the merchant must choose between customers."""
+    from app.services.customer_identity import bind_customer
+    with (db or get_db()).transaction(merchant_id) as conn:
+        _merchant(conn, merchant_id)
+        return bind_customer(conn, merchant_id, candidate)
+
+
+def set_party_phone(merchant_id, party_id, phone, *, db=None):
+    from app.services.customer_identity import set_phone
+    with (db or get_db()).transaction(merchant_id) as conn:
+        _merchant(conn, merchant_id, merchant_id, True)
+        return {"party_id": str(party_id), "phone": set_phone(conn, merchant_id, party_id, phone)}
+
+
 def _bill_number(text):
     return rules._norm(text).replace(' ', '').replace('_', '')
 
@@ -488,8 +503,9 @@ def review_candidate(
         tx, posting = _assessed(corrected_candidate, merchant)
         if posting == PostingStatus.PENDING_CONFIRMATION:
             from app.services.catalog_resolution import bind_catalog
+            from app.services.customer_identity import bind_customer
             try:
-                tx, posting = _assessed(bind_catalog(conn, merchant_id, tx), merchant)
+                tx, posting = _assessed(bind_customer(conn, merchant_id, bind_catalog(conn, merchant_id, tx)), merchant)
             except rules._Hold as exc:
                 raise rules.ValidationFailedError(exc.reasons) from exc
         if posting == PostingStatus.REJECTED:
@@ -523,35 +539,14 @@ def review_candidate(
         return _staged(row, str(row["source_message_id"]))
 
 
-def _catalog(conn, merchant_id, plan, *, snapshot, preview=False):
+def _catalog(conn, merchant_id, plan, *, snapshot, preview=False, ask=False):
     from app.services.catalog_resolution import resolve_item
-    lock = "" if preview else " FOR UPDATE"
     resolved = {index: resolve_item(conn, merchant_id, item, snapshot.catalog_kind, create=not preview)
         for index, item in enumerate(snapshot.items)}
     party = None
     if plan.party_name:
-        rows = conn.execute(
-            "SELECT * FROM parties WHERE merchant_id=%s ORDER BY id" + lock,
-            (merchant_id,),
-        ).fetchall()
-        parties = {str(r["id"]): r for r in rows}
-        try:
-            pid = rules._resolve_one(
-                plan.party_name, parties, ("display_name", "aliases"), "customer"
-            )
-            party = parties[pid]
-        except rules._Hold as h:
-            if "not auto-creating" in str(h):
-                if not preview:
-                    party = conn.execute(
-                        """INSERT INTO parties
-                        (merchant_id, display_name, party_type)
-                        VALUES (%s, %s, 'CUSTOMER')
-                        RETURNING *""",
-                        (merchant_id, plan.party_name),
-                    ).fetchone()
-            else:
-                raise
+        from app.services.customer_identity import customer_for_posting
+        party = customer_for_posting(conn, merchant_id, plan, snapshot, preview=preview, ask=ask)
     return resolved, party
 
 
@@ -670,7 +665,9 @@ def _confirm_and_commit(
             for bill in _same_bills(conn, merchant_id, snap):
                 if bill["saved"]:
                     raise rules._Hold(_saved_bill_message(snap, bill))
-            products, party = _catalog(conn, merchant_id, plan, snapshot=snap)
+            channel = "DASHBOARD" if str(confirmed_by) == str(merchant["id"]) else "WHATSAPP"
+            # A WhatsApp confirmation cannot choose between customers, so it keeps the single-name match.
+            products, party = _catalog(conn, merchant_id, plan, snapshot=snap, ask=channel == "DASHBOARD")
         except (rules._Hold, rules._Reject) as exc:
             raise rules.HeldForReviewError(exc.reasons) from exc
         deltas = _inventory_deltas(plan, products)
@@ -690,7 +687,6 @@ def _confirm_and_commit(
                 )
         from app.services.owner_approval import enforce
         enforce(conn, merchant_id, candidate, plan, snap, products, party, balance)
-        channel = "DASHBOARD" if str(confirmed_by) == str(merchant["id"]) else "WHATSAPP"
         source = _source(conn, merchant, request_id, channel, "interactive_button")
         decision = conn.execute(
             """INSERT INTO confirmations(merchant_id,candidate_id,source_message_id,request_id,
@@ -847,7 +843,7 @@ def _confirm_and_commit(
                     Jsonb(
                         {
                             "display_name": (
-                                party["display_name"] if party else "Cash customer"
+                                party["display_name"] if party else plan.party_name or "Cash customer"
                             )
                         }
                     ),
@@ -983,11 +979,15 @@ def _transaction_read(conn, merchant_id, row):
     ).fetchall()
     party = (
         conn.execute(
-            "SELECT display_name FROM parties WHERE merchant_id=%s AND id=%s",
+            "SELECT display_name,phone_e164 FROM parties WHERE merchant_id=%s AND id=%s",
             (merchant_id, row["party_id"]),
         ).fetchone()
         if row["party_id"]
-        else None
+        else conn.execute(
+            """SELECT buyer_snapshot->>'display_name' AS display_name,NULL AS phone_e164 FROM invoices
+            WHERE merchant_id=%s AND transaction_id=%s""",
+            (merchant_id, tid),
+        ).fetchone()
     )
     source = conn.execute(
         """SELECT w.external_message_id FROM transaction_candidates c JOIN workflow_messages w
@@ -1010,6 +1010,7 @@ def _transaction_read(conn, merchant_id, row):
         "credit_minor": rules.to_minor(row["credit_amount"]),
         "tax_minor": rules.to_minor(row["tax_amount"]),
         "party_name": party["display_name"] if party else "Cash customer",
+        "party_phone": party["phone_e164"] if party else None,
         "party_id": str(row["party_id"]) if row["party_id"] else None,
         "committed_at": row["committed_at"],
         "line_items": [

@@ -17,6 +17,8 @@ import InventoryAdjustmentCard from './InventoryAdjustmentCard';
 import { fetchInvoicePdfBlob } from '../../api/dashboardApi';
 import { formatInr, formatTemplate } from '../../i18n/translations';
 
+const nameKey = (name) => String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
 const INVENTORY_TYPES = new Set(['stock_added', 'stock_adjustment']);
 
 function normalizeCandidate(cand) {
@@ -37,6 +39,7 @@ function normalizeCandidate(cand) {
 export default function SaleReviewCard({
   candidateActions = new Map(),
   candidates = [],
+  parties = [],
   selectedCandidateId,
   onSelectCandidate,
   validationByCandidate = {},
@@ -70,6 +73,8 @@ export default function SaleReviewCard({
   const [amountPaid, setAmountPaid] = useState('');
   const [creditAmount, setCreditAmount] = useState('');
   const [reviewNote, setReviewNote] = useState('');
+  const [customerChoice, setCustomerChoice] = useState('');
+  const [buyerPhone, setBuyerPhone] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
 
   const [approving, setApproving] = useState(false);
@@ -96,6 +101,8 @@ export default function SaleReviewCard({
     setAmountPaid(active.snapshot.amount_paid ?? '');
     setCreditAmount(active.snapshot.credit_amount ?? '');
     setReviewNote('');
+    setCustomerChoice(active.snapshot.customer_id || (active.snapshot.new_customer ? 'new' : ''));
+    setBuyerPhone(active.snapshot.buyer_phone || '');
     setIsEditing(false);
     setClarifyAnswer('');
   }, [active?.candidateId, active?.revision]);
@@ -303,6 +310,39 @@ export default function SaleReviewCard({
     String(w).toLowerCase().includes('stock') || String(w).toLowerCase().includes('negative')
   );
 
+  // Two customers can share a name, so credit and repayments show and ask exactly who it is.
+  const isRepayment = active.snapshot.transaction_type === 'payment_received';
+  const changesBalance = isRepayment || Number(active.snapshot.credit_amount || 0) > 0;
+  const customer = parties.find((p) => p.party_id === active.snapshot.customer_id);
+  const describeCustomer = (p) => [
+    p.phone,
+    formatTemplate(t.review.customerOwes, { amount: formatInr(p.current_udhaar_balance, language) }),
+  ].filter(Boolean).join(' · ');
+  const customerNote = !changesBalance || !(active.snapshot.buyer_name || active.snapshot.party_name) ? ''
+    : customer
+    ? [
+        describeCustomer(customer),
+        formatTemplate(t.review.customerWillOwe, {
+          amount: formatInr(
+            Number(customer.current_udhaar_balance || 0) + (isRepayment
+              ? -Number(active.snapshot.amount_paid || 0)
+              : Number(active.snapshot.credit_amount || 0)),
+            language
+          ),
+        }),
+        !customer.phone && active.snapshot.buyer_phone,
+      ].filter(Boolean).join(' · ')
+    : active.snapshot.customer_id
+    ? ''
+    : [t.review.newCustomer, active.snapshot.buyer_phone].filter(Boolean).join(' · ');
+  const editChangesBalance = isRepayment || Number(creditAmount || 0) > 0;
+  const sameName = editChangesBalance
+    ? parties.filter((p) => nameKey(p.display_name) === nameKey(buyerName))
+    : [];
+  const pickedCustomer = sameName.find((p) => p.party_id === customerChoice);
+  const choiceValue = pickedCustomer || customerChoice === 'new' ? customerChoice : '';
+  const asksPhone = editChangesBalance && !pickedCustomer?.phone && (sameName.length === 0 || Boolean(choiceValue));
+
   const handleClarifySubmit = async (e) => {
     e.preventDefault();
     if (!clarifyAnswer.trim() || clarifying) return;
@@ -324,6 +364,9 @@ export default function SaleReviewCard({
         ...active.snapshot,
         buyer_name: buyerName.trim(),
         party_name: buyerName.trim(),
+        customer_id: pickedCustomer?.party_id || null,
+        new_customer: sameName.length > 0 && choiceValue === 'new',
+        buyer_phone: (asksPhone && buyerPhone.trim()) || null,
         total_amount: totalAmount !== '' ? Number(totalAmount) : active.snapshot.total_amount,
         amount_paid: amountPaid !== '' ? Number(amountPaid) : active.snapshot.amount_paid,
         credit_amount: creditAmount !== '' ? Number(creditAmount) : active.snapshot.credit_amount,
@@ -412,6 +455,7 @@ export default function SaleReviewCard({
           <h2 className="text-lg font-semibold text-ink break-words">
             {active.snapshot.buyer_name || active.snapshot.party_name || t.review.walkIn}
           </h2>
+          {customerNote && <p className="text-sm text-inkSecondary break-words tabular-nums">{customerNote}</p>}
         </div>
 
         <div className="text-right shrink-0">
@@ -609,6 +653,37 @@ export default function SaleReviewCard({
                     className="mt-1 w-full min-h-[44px] bg-surface border border-stoneBorder-strong rounded-lg px-3 py-2 text-base text-ink"
                   />
                 </label>
+                {sameName.length > 0 && (
+                  <label className="block text-sm font-medium text-ink">
+                    {t.review.whichCustomer}
+                    <select
+                      required
+                      value={choiceValue}
+                      onChange={(e) => setCustomerChoice(e.target.value)}
+                      className="mt-1 w-full min-h-[44px] bg-surface border border-stoneBorder-strong rounded-lg px-3 py-2 text-base text-ink"
+                    >
+                      <option value="">{t.review.chooseCustomer}</option>
+                      {sameName.map((p) => (
+                        <option key={p.party_id} value={p.party_id}>{p.display_name} · {describeCustomer(p)}</option>
+                      ))}
+                      <option value="new">{t.review.newCustomer}</option>
+                    </select>
+                  </label>
+                )}
+                {asksPhone && (
+                  <label className="block text-sm font-medium text-ink">
+                    {t.review.phoneField}
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      maxLength={20}
+                      required={choiceValue === 'new'}
+                      value={buyerPhone}
+                      onChange={(e) => setBuyerPhone(e.target.value)}
+                      className="mt-1 w-full min-h-[44px] bg-surface border border-stoneBorder-strong rounded-lg px-3 py-2 text-base text-ink tabular-nums"
+                    />
+                  </label>
+                )}
                 <label className="block text-sm font-medium text-ink">
                   {t.review.totalField}
                   <input
