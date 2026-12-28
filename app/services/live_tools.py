@@ -9,7 +9,7 @@ from app.schemas.transaction import TransactionCandidate, TransactionType
 from app.services.confirmation import AuthenticatedMerchant, ConfirmationError, get_confirmation_service
 from app.services.persistence import ledger
 from app.services.validator import BusinessValidator
-from app.services.catalog_resolution import CatalogClarification
+from app.services.catalog_resolution import CatalogClarification, combine_lines, draft_matches, normalize_bill
 
 
 _INVENTORY_TYPES = (TransactionType.STOCK_ADDED, TransactionType.STOCK_ADJUSTMENT)
@@ -95,23 +95,84 @@ class LiveTools:
         """Stable default key so repeated tool calls in one live session revise one draft."""
         return f'inv:conversation:{self.conversation_id}'
 
-    def _stage_or_revise_sync(self, candidate: TransactionCandidate, op_key: str | None, fallback_source_id: str):
+    def _draft(self, op_key):
+        if op_key not in self._active_inventory_op:
+            return None
+        return get_confirmation_service()._owned(AuthenticatedMerchant(self.merchant_id), self._active_inventory_op[op_key])
+
+    def _prepare_bill_sync(self, candidate: TransactionCandidate, op_key: str):
+        """Check a supplier bill, pick its draft and fill in what that draft already knows.
+
+        Returns the operation key, the variants to remove and an early answer when the bill cannot be drafted.
+        """
+        from app.services.postgres_ledger import _bill_number, check_supplier_bill
+        svc = get_confirmation_service()
+        draft = self._draft(op_key)
+        waiting = draft and draft.status == 'AWAITING_CONFIRMATION' and draft.expires_at > svc.clock()
+        number = _bill_number(candidate.invoice_number)
+        if draft and (draft.status == 'COMMITTED' or draft.candidate.catalog_kind != 'supplier_bill' or
+                      (waiting and candidate.items and number and draft.candidate.invoice_number
+                       and number != _bill_number(draft.candidate.invoice_number))):
+            # A saved draft, a sale or another bill must never absorb these items. A number sent alone is a correction.
+            op_key = f'{op_key}:bill:{number[:40]}:{draft.candidate_id}'
+            draft = self._draft(op_key)
+            waiting = draft and draft.status == 'AWAITING_CONFIRMATION' and draft.expires_at > svc.clock()
+        facts = candidate
+        if waiting:
+            facts = candidate.model_copy(update={name: getattr(candidate, name) or getattr(draft.candidate, name)
+                                                 for name in ('supplier_name', 'invoice_number', 'transaction_date')})
+        check = check_supplier_bill(self.merchant_id, facts)
+        if check['status'] != 'OK':
+            return op_key, set(), check
+        if not waiting and check['waiting_candidate_id']:
+            self._active_inventory_op[op_key] = check['waiting_candidate_id']
+            draft, waiting = self._draft(op_key), True
+        normalize_bill(candidate)
+        known = draft.candidate.items if waiting else []
+        removed, items = set(), []
+        for item in candidate.items:
+            matches = draft_matches(known, item)
+            if item.quantity == 0:
+                if len(matches) != 1:
+                    return op_key, set(), {'status': 'ITEM_NOT_IN_DRAFT' if not matches else 'VARIANT_REQUIRED',
+                        'message': f'Ask which item to remove: {item.item_name}',
+                        'choices': [{'item_name': d.item_name, 'variant_label': d.variant_label} for d in matches or known]}
+                removed.add(_item_merge_key(matches[0]))
+                continue
+            if len(matches) == 1:
+                for name in ('quantity', 'unit', 'unit_cost', 'default_unit_price', 'reorder_level', 'variant_label', 'variant_id'):
+                    if getattr(item, name) is None:
+                        setattr(item, name, getattr(matches[0], name))
+            items.append(item)
+        candidate.items = items
+        if not items and len(removed) == len(known):
+            return op_key, set(), {'status': 'EMPTY_BILL', 'message': 'No items are left. Ask for the items to add, '
+                                   'or ask the merchant to press Cancel draft on the screen.'}
+        return op_key, removed, None
+
+    def _stage_or_revise_sync(self, candidate: TransactionCandidate, op_key: str | None, fallback_source_id: str,
+                              removed=frozenset()):
         svc = get_confirmation_service()
         merchant = AuthenticatedMerchant(self.merchant_id)
         if op_key and op_key in self._active_inventory_op:
             existing_cid = self._active_inventory_op[op_key]
             existing = svc._owned(merchant, existing_cid)
+            if (existing.candidate.transaction_type in _INVENTORY_TYPES) != (candidate.transaction_type in _INVENTORY_TYPES):
+                # A sale and a stock entry never share a draft, even when the agent repeats the operation ID.
+                return self._stage_or_revise_sync(candidate, f'{op_key}:{candidate.transaction_type.value}', fallback_source_id)
             if existing.status == 'AWAITING_CONFIRMATION' and existing.expires_at > svc.clock():
                 self._current_inventory_op_key = op_key
                 facts = existing.candidate.model_dump()
                 facts.update(candidate.model_dump(exclude_unset=True, exclude_none=True))
                 old_items = {_item_merge_key(item): item for item in existing.candidate.items}
-                if candidate.items:
-                    merged = {key: item.model_dump() for key, item in old_items.items()}
+                if candidate.items or removed:
+                    merged = {key: item.model_dump() for key, item in old_items.items() if key not in removed}
                     for item in candidate.items:
                         key = _item_merge_key(item)
                         merged[key] = {**merged.get(key, {}), **item.model_dump(exclude_unset=True, exclude_none=True)}
                     facts['items'] = list(merged.values())
+                else:
+                    facts['items'] = [item.model_dump() for item in existing.candidate.items]
                 facts.update(validation_status='ACCEPTED', requires_review=False, validation_warnings=[],
                              missing_fields=[], needs_clarification=candidate.needs_clarification,
                              clarification_question=candidate.clarification_question)
@@ -134,7 +195,7 @@ class LiveTools:
         return row, op_key
 
     async def _stage(self, candidate_json, tool_context, tool_name, operation_id: str | None = None):
-        if len(candidate_json) > 16000 or not tool_context.function_call_id:
+        if len(candidate_json) > 32000 or not tool_context.function_call_id:
             return {'status': 'invalid', 'message': 'Proposal too large or missing call ID'}
         started = perf_counter()
         await self.emit({'type': 'tool_trace', 'tool': tool_name, 'phase': 'started'})
@@ -143,7 +204,11 @@ class LiveTools:
             if candidate.transaction_type.value in ('unknown', 'query') or candidate.validation_status == 'REJECTED':
                 return {'status': 'invalid', 'message': 'Ask the merchant to clarify the transaction'}
 
+            if candidate.supplier_bill and candidate.transaction_type == TransactionType.PURCHASE:
+                candidate.transaction_type = TransactionType.STOCK_ADDED
             is_inventory = candidate.transaction_type in _INVENTORY_TYPES
+            if candidate.transaction_type == TransactionType.STOCK_ADDED and candidate.invoice_number:
+                candidate.supplier_bill = True
             if is_inventory:
                 # Enforce inventory-adjustment boundary: no customer, payment, credit, or sale totals.
                 candidate.buyer_name = None
@@ -165,11 +230,19 @@ class LiveTools:
                 if missing:
                     return {'status': 'NEW_ITEM_REQUIRED', 'items': missing,
                             'message': 'This item is not in your inventory yet. I am creating a new inventory item for it. Ask for canonical name, unit and standard selling price first, then call create_inventory_item. Do not ask sale or payment details yet.'}
+            removed, is_bill = frozenset(), candidate.catalog_kind == 'supplier_bill'
+            if is_bill:
+                op_key, removed, answer = await run_in_threadpool(
+                    self._prepare_bill_sync, candidate, op_key)
+                if answer:
+                    return answer
             from app.services.postgres_ledger import catalog_preflight
             candidate, _ = await run_in_threadpool(catalog_preflight, self.merchant_id, candidate)
+            if is_bill:
+                candidate.items = combine_lines(candidate.items)
             fallback_source_id = f'voice:{self.conversation_id}:{tool_context.function_call_id}'
             row, used_op_key = await run_in_threadpool(
-                self._stage_or_revise_sync, candidate, op_key, fallback_source_id
+                self._stage_or_revise_sync, candidate, op_key, fallback_source_id, removed
             )
             _, warnings = await run_in_threadpool(catalog_preflight, self.merchant_id, row.candidate)
             pending = row.status == 'AWAITING_CONFIRMATION'
@@ -186,6 +259,9 @@ class LiveTools:
                 'candidate': row.candidate.model_dump(mode='json'),
                 'stock_warnings': json.loads(json.dumps(warnings, default=str)),
             }
+            if is_bill and not (row.candidate.invoice_number and row.candidate.supplier_name):
+                result['notice'] = ('The supplier name or bill number is missing, so a repeat of this bill cannot be detected. '
+                                    'Ask for it once, and tell the merchant if the bill has none.')
             await self.emit(result)
             await self.emit({
                 'type': 'tool_trace',

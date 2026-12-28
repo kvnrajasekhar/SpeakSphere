@@ -103,7 +103,8 @@ async def live_voice(ws: WebSocket, identity: SessionIdentity = Depends(dashboar
     try:
         history = await receive_history(ws) if ws.query_params.get('history') == '1' else []
         agent = create_live_agent(identity.merchant_id, uuid4().hex,
-            ws.session.get('preferred_language', 'en'), ws.session.get('script_preference', 'Latin'), emit, history)
+            ws.session.get('preferred_language', 'en'), ws.session.get('script_preference', 'Latin'), emit,
+            ws.session.get('business_name', ''), history)
         await agent.start()
         await ws.send_json({'type': 'session.ready', 'protocol_version': 1,
             'binary_protocol': binary_protocol,
@@ -191,6 +192,7 @@ async def live_voice(ws: WebSocket, identity: SessionIdentity = Depends(dashboar
                                     prompt_text = photo['text'] or (
                                         f"Please help me with this photo in {ws.session.get('preferred_language', 'en')} "
                                         f"({ws.session.get('script_preference', 'Latin')}). "
+                                        'If it is a bill, check whether it is a supplier bill to add to stock or my own sale. '
                                         'Ask what I want to do if unclear; do not assume a sale or stock change.'
                                     )
                                     # Send image and prompt in one atomic turn so Gemini Live never sees the text before the image.

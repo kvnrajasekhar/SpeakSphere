@@ -169,6 +169,7 @@ export default function SaleReviewCard({
         onConfirm={onConfirmSale}
         onCancel={onCancelDraft}
         onClarify={onClarifyCandidate}
+        language={language}
         t={t}
       />
     );

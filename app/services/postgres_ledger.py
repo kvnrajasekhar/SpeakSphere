@@ -6,6 +6,7 @@ canonical ledger. Only tenant-scoped reads and atomic persistence differ here.
 
 from datetime import datetime, timedelta
 from decimal import Decimal
+from difflib import SequenceMatcher
 from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 from psycopg.types.json import Jsonb
 from app.schemas.transaction import TransactionCandidate
@@ -358,17 +359,75 @@ def catalog_preflight(merchant_id, candidate, *, db=None):
         return bound, stock_warnings(conn, merchant, bound)
 
 
+def _bill_number(text):
+    return rules._norm(text).replace(' ', '').replace('_', '')
+
+
+def _supplier_words(text):
+    return ' '.join(w for w in rules._norm(text).split() if w not in
+                    {'m', 's', 'ms', 'pvt', 'private', 'ltd', 'limited', 'llp', 'co', 'company', 'and', 'the'})
+
+
+def _same_bills(conn, merchant_id, snapshot):
+    """Saved (not undone) and waiting stock drafts for the same supplier bill, oldest first."""
+    number, supplier = _bill_number(snapshot.invoice_number), _supplier_words(snapshot.supplier_name)
+    if snapshot.catalog_kind != 'supplier_bill' or not number:
+        return []
+    # shortcut: compares every supplier bill of this merchant, add a stored key when bills reach tens of thousands
+    rows = conn.execute(
+        """SELECT c.id, c.posting_status='POSTED' AS saved, c.created_at,
+            c.extracted_snapshot->>'invoice_number' AS number, c.extracted_snapshot->>'supplier_name' AS supplier,
+            c.extracted_snapshot->>'transaction_date' AS bill_date
+        FROM transaction_candidates c WHERE c.merchant_id=%s AND c.extracted_snapshot->>'supplier_bill'='true'
+        AND ((c.posting_status IN ('PENDING_CONFIRMATION','NEEDS_REVIEW') AND c.expires_at>now())
+            OR (c.posting_status='POSTED' AND NOT EXISTS (SELECT 1 FROM transactions t JOIN transactions r
+                ON r.merchant_id=t.merchant_id AND r.reversal_of_id=t.id
+                WHERE t.merchant_id=c.merchant_id AND t.candidate_id=c.id)))
+        ORDER BY c.created_at""", (merchant_id,)).fetchall()
+
+    def same(row):
+        other = _supplier_words(row['supplier'])
+        if _bill_number(row['number']) != number:
+            return False
+        # The same printed name can be read slightly differently, so the bill date also counts.
+        return supplier == other or bool(snapshot.transaction_date and row['bill_date'] == snapshot.transaction_date
+            and (not supplier or not other or SequenceMatcher(None, supplier, other).ratio() >= 0.6))
+    return [row for row in rows if same(row)]
+
+
+def _saved_bill_message(snapshot, row):
+    return (f"Bill {snapshot.invoice_number} from {snapshot.supplier_name or 'this supplier'} was already added to stock on "
+            f"{row['created_at'].astimezone(rules.IST).date().isoformat()}.")
+
+
+def check_supplier_bill(merchant_id, snapshot, *, db=None):
+    """Whether this bill may be drafted, and any draft of the same bill that is still waiting."""
+    with (db or get_db()).transaction(merchant_id) as conn:
+        merchant = _merchant(conn, merchant_id)
+        supplier = _supplier_words(snapshot.supplier_name)
+        if supplier and supplier == _supplier_words(merchant['business_name']):
+            return {'status': 'OWN_BILL', 'message': "The supplier on this bill is the merchant's own shop, so it is a sale bill. "
+                    'Ask whether to record a sale, or correct the supplier name.'}
+        rows = _same_bills(conn, merchant_id, snapshot)
+        for row in rows:
+            if row['saved']:
+                return {'status': 'DUPLICATE_BILL', 'message': _saved_bill_message(snapshot, row) + ' Nothing was added again.'}
+        return {'status': 'OK', 'waiting_candidate_id': str(rows[-1]['id']) if rows else None}
+
+
 def stock_warnings(conn, merchant, snapshot):
     if snapshot.transaction_type.value not in ('sale', 'stock_added', 'stock_adjustment'):
         return []
     from app.services.catalog_resolution import CatalogClarification, resolve_item
     grouped = {}
-    warnings = []
+    warnings = [{'item_name': '', 'variant_id': f"bill:{row['id']}", 'variant_label': '', 'code': 'DUPLICATE_BILL',
+                 'blocked': True, 'message': _saved_bill_message(snapshot, row)}
+                for row in _same_bills(conn, merchant['id'], snapshot) if row['saved']]
     for item in snapshot.items:
         if item.quantity is None:
             continue
         try:
-            product = resolve_item(conn, str(merchant['id']), item, snapshot.transaction_type.value)
+            product = resolve_item(conn, str(merchant['id']), item, snapshot.catalog_kind)
         except (CatalogClarification, rules._Hold) as exc:
             warnings.append({
                 'item_name': item.item_name,
@@ -467,7 +526,7 @@ def review_candidate(
 def _catalog(conn, merchant_id, plan, *, snapshot, preview=False):
     from app.services.catalog_resolution import resolve_item
     lock = "" if preview else " FOR UPDATE"
-    resolved = {index: resolve_item(conn, merchant_id, item, plan.kind, create=not preview)
+    resolved = {index: resolve_item(conn, merchant_id, item, snapshot.catalog_kind, create=not preview)
         for index, item in enumerate(snapshot.items)}
     party = None
     if plan.party_name:
@@ -607,6 +666,10 @@ def _confirm_and_commit(
             raise rules.HeldForReviewError(snap.validation_warnings)
         try:
             plan = rules._plan_from_snapshot(snap, now.astimezone(rules.IST).date())
+            # The merchant row is locked, so two devices cannot save the same bill.
+            for bill in _same_bills(conn, merchant_id, snap):
+                if bill["saved"]:
+                    raise rules._Hold(_saved_bill_message(snap, bill))
             products, party = _catalog(conn, merchant_id, plan, snapshot=snap)
         except (rules._Hold, rules._Reject) as exc:
             raise rules.HeldForReviewError(exc.reasons) from exc

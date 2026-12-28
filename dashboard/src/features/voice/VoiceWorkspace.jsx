@@ -58,6 +58,13 @@ export default function VoiceWorkspace({
   const guidedFocusActive = Boolean(guidedFocusKey && guidedFocusKey !== dismissedFocusKey);
   const activeVal = activeCandidate ? validationByCandidate?.[activeCandidate.candidate_id] : null;
   const activeSnap = activeCandidate?.extracted_snapshot || activeCandidate?.candidate || {};
+  const isStockDraft = ['stock_added', 'stock_adjustment'].includes(activeSnap.transaction_type);
+  const draftTitle = isStockDraft
+    ? activeSnap.supplier_name || (activeSnap.items || []).map((it) => it.item_name).join(', ')
+    : activeSnap.buyer_name || activeSnap.party_name || t.review.walkIn;
+  const draftAmount = isStockDraft
+    ? (activeSnap.items || []).length
+    : activeSnap.total_amount != null ? formatInr(activeSnap.total_amount, language) : '—';
   const isOwnerApproval =
     (activeVal?.status || activeCandidate?.validation_status || activeSnap.validation_status) ===
     'REQUIRES_OWNER_APPROVAL';
@@ -255,7 +262,7 @@ export default function VoiceWorkspace({
                 <div className="bg-surface border border-tealBrand/35 rounded-2xl p-3.5 space-y-2.5 ss-msg-enter">
                   <div className="flex items-center justify-between gap-2 border-b border-stoneBorder pb-2">
                     <span className="text-xs font-semibold text-ink">
-                      {activeSnap.buyer_name || activeSnap.party_name || t.review.walkIn}
+                      {draftTitle}
                     </span>
                     <Badge variant={activeCandidate.posting_status === 'NEEDS_REVIEW' ? 'amber' : 'teal'}>
                       {activeCandidate.posting_status === 'NEEDS_REVIEW'
@@ -264,9 +271,9 @@ export default function VoiceWorkspace({
                     </Badge>
                   </div>
                   <div className="flex items-center justify-between text-sm">
-                    <span className="text-inkSecondary">{t.review.totalAmount}</span>
+                    <span className="text-inkSecondary">{isStockDraft ? t.review.itemsHeading : t.review.totalAmount}</span>
                     <span className="font-semibold text-ink tabular-nums">
-                      {activeSnap.total_amount != null ? formatInr(activeSnap.total_amount, language) : '—'}
+                      {draftAmount}
                     </span>
                   </div>
                   <div className="flex items-center gap-2 pt-1">
@@ -291,11 +298,11 @@ export default function VoiceWorkspace({
                   <div className="flex items-center gap-2 min-w-0">
                     <Pointer className="w-4 h-4 text-[#FF6845] motion-safe:animate-bounce shrink-0" aria-hidden="true" />
                     <span className="text-xs font-bold text-[#202C2B] truncate">
-                      {t.voice.actionNeededCue}: {activeSnap.buyer_name || activeSnap.party_name || t.review.walkIn}
+                      {t.voice.actionNeededCue}: {draftTitle}
                     </span>
                   </div>
                   <span className="text-xs font-semibold text-ink tabular-nums shrink-0">
-                    {activeSnap.total_amount != null ? formatInr(activeSnap.total_amount, language) : '—'}
+                    {draftAmount}
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -333,7 +340,7 @@ export default function VoiceWorkspace({
                       }}
                       className="min-h-[40px] px-3 py-1.5 rounded-xl bg-tealBrand text-white text-xs font-semibold disabled:opacity-50"
                     >
-                      {t.review.confirmSale}
+                      {isStockDraft ? t.inventory.saveStockBtn : t.review.confirmSale}
                     </button>
                   ) : null}
 

@@ -20,7 +20,10 @@ class PaymentStatus(str, Enum):
 
 class LineItem(BaseModel):
     default_unit_price: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False, description="Default selling price for a new inventory item/brand; separate from purchase cost")
-    unit_cost: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    unit_cost: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False, description="Purchase cost of one `unit`. On a supplier bill, the printed rate; 0 when free or unknown")
+    previous_unit_cost: Optional[float] = Field(default=None, description="Set by the server when a supplier bill changes the saved cost")
+    units_per_pack: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False, description="Supplier bill only: how many stock_unit are in one billed unit, e.g. 24 pieces in a box. The server converts quantity and unit_cost")
+    stock_unit: Optional[str] = Field(default=None, max_length=32, description="Supplier bill only: the unit the shop keeps stock in when it differs from the billed unit")
     reorder_level: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
     variant_id: Optional[str] = Field(default=None, pattern=r'^[0-9a-fA-F-]{36}$')
     variant_label: Optional[str] = Field(default=None, max_length=150)
@@ -51,6 +54,7 @@ class TransactionCandidate(BaseModel):
     buyer_name: Optional[str] = Field(default=None, description="Customer / party name if mentioned")
     supplier_name: Optional[str] = Field(default=None, description="Supplier / vendor name if purchase or bill")
     invoice_number: Optional[str] = Field(default=None, description="Invoice or bill number if present")
+    supplier_bill: bool = Field(default=False, description="True when stock_added comes from a supplier's bill to this shop")
     transaction_date: Optional[str] = Field(default=None, description="Normalized ISO date (YYYY-MM-DD) if determinable")
     due_date: Optional[str] = Field(default=None, description="Normalized ISO due date if explicitly known")
     due_date_text: Optional[str] = Field(default=None, description="Original verbatim due date phrase, e.g., 'next Friday', 'repu'")
@@ -89,6 +93,12 @@ class TransactionCandidate(BaseModel):
     )
     validation_warnings: List[str] = Field(default_factory=list, description="Warnings identified during mathematical or source reconciliation")
     requires_review: bool = Field(default=False, description="True if transaction has discrepancies or needs human check before committing")
+
+    @property
+    def catalog_kind(self) -> str:
+        if self.supplier_bill and self.transaction_type == TransactionType.STOCK_ADDED:
+            return "supplier_bill"
+        return self.transaction_type.value
 
 class ExtractionResponse(BaseModel):
     transactions: List[TransactionCandidate] = Field(

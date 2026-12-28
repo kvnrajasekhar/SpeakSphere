@@ -85,13 +85,20 @@ def choose_variant(variants, item, kind):
             [{'variant_id': str(v['id']), 'variant_label': variant_label(v) if 'variant_code' in v else v['label'],
               'default_unit_price': str(v['default_unit_price']) if v['default_unit_price'] is not None else None}
              for v in variants])
-    variant = hits[0]
+    _check_unit(item, hits[0])
+    return hits[0]
+
+
+def _check_unit(item, variant):
     if item.unit and rules._unit_key(item.unit) != rules._unit_key(variant['unit']):
-        raise rules._Hold('Item unit differs from catalog variant')
-    return variant
+        raise CatalogClarification('UNIT_MISMATCH',
+            f"{item.item_name} is stocked in {variant['unit']}, not {item.unit}. How many {variant['unit']} are in one {item.unit}?")
 
 
 def resolve_item(conn, merchant_id, item, kind, *, create=False):
+    # A supplier bill is a stock addition that may also change the saved purchase cost.
+    bill = kind == 'supplier_bill'
+    kind = 'stock_added' if bill else kind
     item = item.model_copy(update={'item_name': without_brand(item.item_name, item.variant_label)})
     products = conn.execute('SELECT * FROM products WHERE merchant_id=%s AND is_active ORDER BY id', (merchant_id,)).fetchall()
     name_keys = {str(p['id']): {product_key(p['product_name']), *[product_key(a) for a in p['aliases']]} for p in products}
@@ -153,12 +160,12 @@ def resolve_item(conn, merchant_id, item, kind, *, create=False):
     new_variant = (not product or ((new_brand or not usable or
                    (requested and requested[0]['default_unit_price'] is None)) and inventory_entry))
     if new_variant:
-        if not item.unit:
-            raise CatalogClarification('ITEM_DETAILS_REQUIRED', 'What unit is used for this inventory item?')
-        if inventory_entry and price is None:
-            raise CatalogClarification('ITEM_DETAILS_REQUIRED', 'What is the default selling price and brand/type (or Unbranded)?')
-        if inventory_entry and not label:
-            raise CatalogClarification('ITEM_DETAILS_REQUIRED', 'Which brand/type is this, or is it Unbranded?')
+        missing = [name for name, absent in [('unit', not item.unit),
+            ('default selling price', inventory_entry and price is None),
+            ('brand/type, or Unbranded', inventory_entry and not label),
+            ('low-stock level, or 0', bill and item.reorder_level is None)] if absent]
+        if missing:
+            raise CatalogClarification('ITEM_DETAILS_REQUIRED', f"New item {item.item_name} needs: {'; '.join(missing)}.")
         if kind not in ('sale', 'stock_added', 'stock_adjustment'):
             raise rules._Hold('Unknown product')
         product_id = product['id'] if product else uuid5(NAMESPACE_URL, f'speaksphere:product:{merchant_id}:{product_key(item.item_name)}')
@@ -180,17 +187,19 @@ def resolve_item(conn, merchant_id, item, kind, *, create=False):
                 ON CONFLICT (merchant_id,product_id,variant_code) DO UPDATE SET
                 default_unit_price=EXCLUDED.default_unit_price,unit_cost=EXCLUDED.unit_cost,reorder_level=EXCLUDED.reorder_level''',
                 (variant_id, merchant_id, product_id, code, 'Unbranded' if is_default else label, item.unit,
-                 price, item.unit_cost, item.reorder_level or 0))
+                 price, item.unit_cost or (None if bill else item.unit_cost), item.reorder_level or 0))
         return {'id': product_id, 'variant_id': variant_id, 'unit': item.unit, 'product_name': item.item_name,
                 'default_unit_price': rules.to_money(price) if price is not None else None,
                 'unit_cost': rules.to_money(item.unit_cost) if item.unit_cost is not None else None,
                 'reorder_level': Decimal(str(item.reorder_level or 0)), 'label': 'Unbranded' if is_default else label, 'proposed': True}
     variant = selected or choose_variant(usable or variants, item, kind)
     if inventory_entry and ((item.default_unit_price is not None and rules.to_money(item.default_unit_price) != variant['default_unit_price'])
-            or (item.unit_cost is not None and rules.to_money(item.unit_cost) != variant['unit_cost'])):
+            or (not bill and item.unit_cost is not None and rules.to_money(item.unit_cost) != variant['unit_cost'])):
         raise CatalogClarification('ITEM_EDIT_REQUIRED', 'This brand already exists. Use Edit item to change its selling price or purchase cost.')
-    if item.unit and rules._unit_key(item.unit) != rules._unit_key(variant['unit']):
-        raise rules._Hold('Item unit differs from catalog variant')
+    _check_unit(item, variant)
+    if bill and create and item.unit_cost:
+        conn.execute('UPDATE product_variants SET unit_cost=%s WHERE merchant_id=%s AND id=%s',
+                     (rules.to_money(item.unit_cost), merchant_id, variant['id']))
     return {**product, 'variant_id': variant['id'], 'unit': variant['unit'],
             'default_unit_price': variant['default_unit_price'], 'unit_cost': variant['unit_cost'],
             'reorder_level': variant['reorder_level'], 'label': variant_label(variant), 'proposed': False}
@@ -202,8 +211,27 @@ def bind_catalog(conn, merchant_id, candidate):
     if candidate.transaction_type.value not in ('sale', 'stock_added', 'stock_adjustment'):
         return candidate
     added_discount = Decimal(0)
+    bill = candidate.catalog_kind == 'supplier_bill'
+    problems = []
     for item in candidate.items:
-        row = resolve_item(conn, merchant_id, item, candidate.transaction_type.value)
+        try:
+            row = resolve_item(conn, merchant_id, item, candidate.catalog_kind)
+        except rules._Hold as exc:
+            if not bill:
+                raise
+            row = None
+            problems.append((item, exc))
+        if bill:
+            missing = [name for name, value in [('quantity', item.quantity),
+                       ('purchase price, or 0 when free or unknown', item.unit_cost)] if value is None]
+            if missing:
+                problems.append((item, CatalogClarification('ITEM_DETAILS_REQUIRED',
+                    f"{item.item_name} needs: {'; '.join(missing)}.")))
+            if row is None:
+                continue
+            changed = item.unit_cost and row['unit_cost'] is not None and not row['proposed'] \
+                and rules.to_money(item.unit_cost) != row['unit_cost']
+            item.previous_unit_cost = float(row['unit_cost']) if changed else None
         item.item_name = row['product_name']
         item.variant_id = str(row['variant_id'])
         item.variant_label = row['label']
@@ -223,8 +251,65 @@ def bind_catalog(conn, merchant_id, candidate):
                 net = rules.to_money(billed * rules.to_qty(item.quantity))
                 item.billed_unit_price, item.unit_price, item.line_total = float(billed), float(listed), float(gross)
                 added_discount += gross - net
+    if len(problems) == 1:
+        raise problems[0][1]
+    if problems:
+        # A long bill reports every gap at once, so the merchant is not sent back item by item.
+        raise CatalogClarification('BILL_DETAILS_REQUIRED', 'Some items on this bill need answers. Ask about them one at a time.',
+            [{'item_name': item.item_name, 'status': getattr(exc, 'status', 'REVIEW_REQUIRED'),
+              'message': str(exc), 'choices': getattr(exc, 'choices', [])} for item, exc in problems])
     if added_discount:
         candidate.discount_amount = float(rules.to_money(candidate.discount_amount or 0) + added_discount)
         candidate.subtotal = float(sum((rules.to_money(i.line_total) if i.line_total is not None else
             rules.to_money(Decimal(str(i.quantity)) * Decimal(str(i.unit_price))) for i in candidate.items), Decimal(0)))
     return candidate
+
+
+def draft_matches(items, item):
+    """Lines of a waiting draft that this item refers to, by variant or by name and optional brand."""
+    if item.variant_id:
+        return [d for d in items if d.variant_id == item.variant_id]
+    return [d for d in items
+            if product_key(without_brand(item.item_name, d.variant_label)) == product_key(d.item_name)
+            and (not item.variant_label or rules._norm(item.variant_label) == rules._norm(d.variant_label))]
+
+
+def normalize_bill(candidate):
+    """Turn the lines printed on a supplier bill into stock units with a purchase cost for each unit."""
+    for item in candidate.items:
+        cost = item.unit_cost if item.unit_cost is not None else item.unit_price
+        if cost is None and item.line_total is not None and item.quantity:
+            cost = item.line_total / item.quantity
+        if item.stock_unit and rules._unit_key(item.stock_unit) != rules._unit_key(item.unit):
+            if not item.units_per_pack:
+                raise CatalogClarification('UNIT_MISMATCH',
+                    f"How many {item.stock_unit} are in one {item.unit or 'billed unit'} of {item.item_name}?")
+            if item.quantity is not None:
+                item.quantity = float(rules.to_qty(Decimal(str(item.quantity)) * Decimal(str(item.units_per_pack))))
+            if cost is not None:
+                cost = Decimal(str(cost)) / Decimal(str(item.units_per_pack))
+            item.unit = item.stock_unit
+        elif item.units_per_pack and not item.stock_unit and item.units_per_pack != 1:
+            raise CatalogClarification('UNIT_MISMATCH', f'In which unit do you keep stock of {item.item_name}?')
+        item.unit_cost = float(rules.to_money(cost)) if cost is not None else None
+        # Purchase prices must never reach the selling-price or revenue checks.
+        item.unit_price = item.line_total = item.billed_unit_price = None
+        item.units_per_pack = item.stock_unit = item.previous_unit_cost = None
+
+
+def combine_lines(items):
+    """Add up lines for the same variant. Different prices give the average cost, ignoring free lines."""
+    grouped = {}
+    for item in items:
+        grouped.setdefault(item.variant_id or id(item), []).append(item)
+    combined = []
+    for lines in grouped.values():
+        item = lines[0]
+        if len(lines) > 1:
+            quantity = [Decimal(str(line.quantity)) for line in lines]
+            paid = [(q, Decimal(str(line.unit_cost))) for q, line in zip(quantity, lines) if line.unit_cost]
+            item.quantity = float(sum(quantity))
+            if paid:
+                item.unit_cost = float(rules.to_money(sum(q * c for q, c in paid) / sum(q for q, _ in paid)))
+        combined.append(item)
+    return combined

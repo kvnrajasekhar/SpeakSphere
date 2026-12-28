@@ -7,6 +7,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import Badge from '../../components/common/Badge';
+import { formatInr, formatTemplate } from '../../i18n/translations';
 
 export default function InventoryAdjustmentCard({
   candidateActions = new Map(),
@@ -19,6 +20,7 @@ export default function InventoryAdjustmentCard({
   onConfirm,
   onCancel,
   onClarify,
+  language = 'en',
   t,
 }) {
   const [clarifyAnswer, setClarifyAnswer] = useState('');
@@ -63,6 +65,7 @@ export default function InventoryAdjustmentCard({
   const canConfirm = active.postingStatus === 'PENDING_CONFIRMATION' && !isTerminal;
   const items = Array.isArray(active.snapshot.items) ? active.snapshot.items : [];
   const isUpdate = active.snapshot.transaction_type === 'stock_adjustment';
+  const isBill = Boolean(active.snapshot.supplier_bill);
   const actionLabel = isUpdate ? 'Update inventory' : 'Add to inventory';
 
   const handleClarifySubmit = async (e) => {
@@ -135,7 +138,16 @@ export default function InventoryAdjustmentCard({
           <h2 className="text-lg font-semibold text-ink break-words">
             {items.map((it) => it.item_name).filter(Boolean).join(', ') || 'Stock update'}
           </h2>
-          {active.snapshot.supplier_name && (
+          {isBill ? (
+            <p className="text-sm text-inkSecondary break-words">
+              {t.inventory.supplier}: {active.snapshot.supplier_name || '—'}
+              {' · '}
+              {active.snapshot.invoice_number
+                ? `${t.inventory.billNumber}: ${active.snapshot.invoice_number}`
+                : t.inventory.noBillNumber}
+              {active.snapshot.transaction_date && ` · ${active.snapshot.transaction_date}`}
+            </p>
+          ) : active.snapshot.supplier_name && (
             <p className="text-xs text-inkSecondary">Source: {active.snapshot.supplier_name}</p>
           )}
         </div>
@@ -158,6 +170,14 @@ export default function InventoryAdjustmentCard({
                     {it.variant_label && (
                       <div className="text-xs text-inkSecondary">{it.variant_label}</div>
                     )}
+                    {isBill && Number(it.unit_cost) > 0 && (
+                      <div className="text-xs text-inkSecondary">
+                        {it.previous_unit_cost != null
+                          ? formatTemplate(t.inventory.costChange, {
+                            old: formatInr(it.previous_unit_cost, language), new: formatInr(it.unit_cost, language) })
+                          : `${t.inventory.billCost}: ${formatInr(it.unit_cost, language)}`}
+                      </div>
+                    )}
                   </td>
                   <td className="px-3 py-2 text-right tabular-nums font-semibold text-ink">
                     {Number(it.quantity) > 0 ? '+' : ''}{it.quantity} {it.unit || ''}
@@ -170,8 +190,9 @@ export default function InventoryAdjustmentCard({
       )}
 
       {active.stockWarnings?.map((warning) => <div key={warning.variant_id} role="status" className="rounded-lg border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-[var(--status-warning)] p-3 text-sm">
+        {warning.code === 'DUPLICATE_BILL' ? <p>{t.inventory.duplicateBill}</p> : <>
         <strong>{warning.item_name} ({warning.variant_label})</strong>
-        <p>{t.inventory.projected}: {warning.projected} {warning.unit}; {t.inventory.reorderLevel}: {warning.reorder_level}</p>
+        <p>{t.inventory.projected}: {warning.projected} {warning.unit}; {t.inventory.reorderLevel}: {warning.reorder_level}</p></>}
       </div>)}
 
       {active.validationWarnings?.length > 0 && (

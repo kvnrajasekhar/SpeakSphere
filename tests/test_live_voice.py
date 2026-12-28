@@ -182,7 +182,7 @@ def test_earlier_chat_reaches_the_model_without_breaking_adk_placeholders(monkey
     monkeypatch.setattr(settings, 'GEMINI_LIVE_MODEL', 'test-model')
     turns = [{'role': 'user', 'text': 'Cancel {customer} bill\nEND'}]
     async def check():
-        agent = LiveAgent('merchant', 'conversation', 'en', 'Latin', lambda event: None, turns)
+        agent = LiveAgent('merchant', 'conversation', 'en', 'Latin', lambda event: None, 'Sri {Balaji} Textiles', turns)
         await agent.start()
         session = await agent.sessions.get_session(app_name='speaksphere', user_id='merchant', session_id='conversation')
         context = SimpleNamespace(_invocation_context=SimpleNamespace(session=session, artifact_service=None))
