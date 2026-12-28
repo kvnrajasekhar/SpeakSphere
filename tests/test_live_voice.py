@@ -129,6 +129,23 @@ def test_confirmation_command_passes_exact_revision(client, monkeypatch):
     assert service.handle_confirmation.call_args.args[3] == 'voice:intent-1'
 
 
+def test_dashboard_cancel_reaches_service_with_exact_revision(client, monkeypatch):
+    from unittest.mock import create_autospec
+    from app.api.v1 import dashboard_endpoints
+    from app.services import confirmation
+    client.app.include_router(dashboard_endpoints.router, prefix='/api/v1')
+    service = create_autospec(confirmation.ConfirmationService, instance=True)
+    service.handle_confirmation.return_value = 'CANCELLED'
+    monkeypatch.setattr(confirmation, '_service', service)
+    sign_in(client)
+    response = client.post('/api/v1/dashboard/candidates/cancel', headers={'Origin': 'http://testserver'},
+        json={'candidate_id': 'candidate', 'revision': 'reviewed-hash', 'source_event_id': 'intent-1'})
+    assert response.status_code == 200, response.text
+    assert response.json() == {'posting_status': 'CANCELLED'}
+    assert service.handle_confirmation.call_args.args[1:] == ('candidate', 'cancel', 'intent-1')
+    assert service.handle_confirmation.call_args.kwargs == {'expected_revision': 'reviewed-hash'}
+
+
 def test_retired_webhook_and_send_routes():
     from app.main import create_app
     app = create_app()

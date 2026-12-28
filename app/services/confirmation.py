@@ -204,6 +204,6 @@ def get_confirmation_service() -> ConfirmationService:
     return _service
 
 
-def handle_confirmation(authenticated_merchant, candidate_id, action, source_event_id):
+def handle_confirmation(authenticated_merchant, candidate_id, action, source_event_id, *, expected_revision=None):
     return get_confirmation_service().handle_confirmation(
-        authenticated_merchant, candidate_id, action, source_event_id)
+        authenticated_merchant, candidate_id, action, source_event_id, expected_revision=expected_revision)

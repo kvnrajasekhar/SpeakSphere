@@ -4,8 +4,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.api.v1 import dashboard_endpoints
 from app.schemas.transaction import TransactionCandidate
 from app.services import owner_approval, postgres_ledger as ledger, reversal, risk_analyst
+from app.services.confirmation import configure_confirmation
+from app.services.postgres_confirmation_adapter import PostgresLedgerAdapter
 from tests.test_identity_postgres import account
 
 
@@ -45,6 +48,25 @@ def test_new_customer_over_default_limit_needs_approval(account):
     assert check['status'] == 'REQUIRES_OWNER_APPROVAL'
     owner_approval.check(mid, cid, revision, approve=True, expected_policy_digest=check['policy_digest'], db=db)
     assert commit(db, mid, cid, revision, 'big').txn_id
+
+
+def test_over_limit_draft_can_be_cancelled_from_the_dashboard(account):
+    client, db, mid, _ = account
+    client.app.include_router(dashboard_endpoints.router, prefix='/api/v1')
+    configure_confirmation(PostgresLedgerAdapter(db))
+    cid, revision = stage(db, mid, credit_sale(), 'unwanted')
+
+    def cancel(sent_revision):
+        return client.post('/api/v1/dashboard/candidates/cancel', json={
+            'candidate_id': cid, 'revision': sent_revision, 'source_event_id': 'dashboard:cancel'})
+
+    assert cancel('stale').status_code == 409
+    response = cancel(revision)
+    assert response.status_code == 200, response.text
+    assert response.json() == {'posting_status': 'CANCELLED'}
+    assert ledger.get_candidate_record(mid, cid, db=db)['posting_status'] == 'CANCELLED'
+    with pytest.raises(ledger.rules.InvalidStateError):
+        owner_approval.check(mid, cid, revision, db=db)
 
 
 def test_small_credit_sale_is_not_paused(account):
