@@ -69,6 +69,7 @@ export default function App() {
   const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [summary, setSummary] = useState(null);
+  const [dataVersion, setDataVersion] = useState(0);
   const [inventory, setInventory] = useState([]);
   const [parties, setParties] = useState([]);
   const [transactions, setTransactions] = useState([]);
@@ -209,6 +210,7 @@ export default function App() {
       }
     } finally {
       setRefreshing(false);
+      setDataVersion((version) => version + 1);
     }
   }, [MERCHANT_ID]);
 
@@ -741,6 +743,7 @@ export default function App() {
 
           {activeTab === 'activity' && (
             <TransactionsTab
+              dataVersion={dataVersion}
               transactions={transactions}
               candidates={candidates}
               parties={parties}

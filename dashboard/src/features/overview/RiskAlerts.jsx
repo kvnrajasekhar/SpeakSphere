@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ShieldAlert, Sparkles } from 'lucide-react';
 import Badge from '../../components/common/Badge';
 import { explainRiskAlerts, fetchRiskAlerts } from '../../api/dashboardApi';
@@ -23,6 +23,7 @@ export default function RiskAlerts({ refreshKey, language = 'en', t }) {
   const [brief, setBrief] = useState(null);
   const [explaining, setExplaining] = useState(false);
   const [explainFailed, setExplainFailed] = useState(false);
+  const latestRequest = useRef(0);
 
   useEffect(() => {
     let current = true;
@@ -38,23 +39,30 @@ export default function RiskAlerts({ refreshKey, language = 'en', t }) {
     };
   }, [refreshKey]);
 
-  // An explanation belongs to one set of alerts in one language.
-  const alertIds = (alerts || []).map((a) => a.id).join();
+  // An explanation belongs to one set of alert values in one language. A late reply for another is ignored.
+  const alertValues = JSON.stringify(alerts);
   useEffect(() => {
+    latestRequest.current += 1;
     setBrief(null);
+    setExplaining(false);
     setExplainFailed(false);
-  }, [alertIds, language]);
+  }, [alertValues, language]);
 
   const handleExplain = async () => {
+    latestRequest.current += 1;
+    const request = latestRequest.current;
     setExplaining(true);
     setExplainFailed(false);
+    let result = null;
     try {
-      setBrief(await explainRiskAlerts(language));
+      result = await explainRiskAlerts(language);
     } catch {
-      setExplainFailed(true);
-    } finally {
-      setExplaining(false);
+      // Handled below: no result means the explanation failed.
     }
+    if (latestRequest.current !== request) return;
+    setBrief(result);
+    setExplainFailed(!result);
+    setExplaining(false);
   };
 
   return (

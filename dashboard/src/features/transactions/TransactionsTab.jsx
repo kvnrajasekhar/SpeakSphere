@@ -13,6 +13,7 @@ import { fetchInvoicePdfBlob } from '../../api/dashboardApi';
 import { formatInr, formatTemplate } from '../../i18n/translations';
 
 export default function TransactionsTab({
+  dataVersion,
   transactions = [],
   candidates = [],
   parties = [],
@@ -535,7 +536,7 @@ export default function TransactionsTab({
       </div>
 
       <aside className="lg:col-span-1 space-y-6">
-        <RiskAlerts refreshKey={`${transactions[0]?.txn_id}:${parties.length}`} language={language} t={t} />
+        <RiskAlerts refreshKey={dataVersion} language={language} t={t} />
         <CounterpartyUdhaar parties={parties} language={language} t={t} />
       </aside>
     </div>

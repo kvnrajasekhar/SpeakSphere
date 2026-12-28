@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 import json
 import os
+import re
 from typing import Literal
 
 from google import genai
@@ -88,20 +89,22 @@ def _recent_sales(conn, merchant_id, today):
 
 
 def _below_cost_alerts(sales):
-    losses = defaultdict(lambda: {"loss": Decimal(0), "sales": set()})
+    losses = defaultdict(lambda: {"loss": Decimal(0), "quantity": Decimal(0), "sales": set()})
     for items in sales:
         for item in items:
             if item["unit_cost"] is None:
                 continue
-            share = item["discount_amount"] / item["subtotal"] if item["subtotal"] else Decimal(0)
+            # A discount can also cover tax, so it can be larger than the subtotal.
+            share = min(Decimal(1), item["discount_amount"] / item["subtotal"]) if item["subtotal"] else Decimal(0)
             net_price = item["unit_price"] * (1 - share)
             if net_price < item["unit_cost"]:
                 entry = losses[item["variant_id"]]
-                entry["item"] = item["item_description"]
-                entry["price"], entry["cost"] = rules.to_money(net_price), item["unit_cost"]
+                entry["item"], entry["cost"] = item["item_description"], item["unit_cost"]
+                entry["quantity"] += item["quantity"]
                 entry["loss"] += (item["unit_cost"] - net_price) * item["quantity"]
                 entry["sales"].add(item["id"])
-    alerts = [{"id": f"cost-{variant}", "kind": "BELOW_COST", "item": e["item"], "price": e["price"],
+    alerts = [{"id": f"cost-{variant}", "kind": "BELOW_COST", "item": e["item"],
+               "price": rules.to_money(e["cost"] - e["loss"] / e["quantity"]),  # average over these sales
                "cost": e["cost"], "loss": rules.to_money(e["loss"]), "count": len(e["sales"])}
               for variant, e in losses.items()]
     return sorted(alerts, key=lambda a: a["loss"], reverse=True)
@@ -136,7 +139,7 @@ def risk_alerts(merchant_id, *, db=None) -> list[dict]:
 def _client():
     # Carbon is not served from the app's region, so it never uses the shared client.
     options = types.HttpOptions(timeout=60000, retry_options=types.HttpRetryOptions(attempts=1))
-    key = os.getenv("ANALYST_API_KEY")
+    key = os.getenv("ANALYST_API_KEY", "").strip()
     if key:
         return genai.Client(vertexai=False, api_key=key, http_options=options)
     return genai.Client(vertexai=True, project=settings.GCP_PROJECT_ID, location="global", http_options=options)
@@ -168,11 +171,11 @@ def explain(alerts: list[dict], language: str, *, client=None) -> dict:
     )
     brief = RiskBrief.model_validate_json(response.text or "")
 
+    by_label = {label: name for name, label in names.items()}
+
     def restore(text):
-        # Longest label first, so "Customer 1" never replaces part of "Customer 12".
-        for name, label in sorted(names.items(), key=lambda pair: len(pair[1]), reverse=True):
-            text = text.replace(label, name)
-        return text
+        # One pass, so a real name such as "Customer 1 Stores" is never replaced again.
+        return re.sub(r"Customer \d+", lambda match: by_label.get(match[0], match[0]), text)
 
     by_number = {str(number): alert["id"] for number, alert in enumerate(alerts, 1)}
     return {

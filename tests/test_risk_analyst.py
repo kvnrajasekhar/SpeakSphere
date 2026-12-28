@@ -1,15 +1,20 @@
 """Risk alerts and credit pause against the opt-in disposable PostgreSQL DB; Carbon is stubbed."""
 from datetime import datetime, timedelta
+from decimal import Decimal
 import json
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from app.api.v1 import dashboard_endpoints
+from app.core import security
 from app.schemas.transaction import TransactionCandidate
 from app.services import owner_approval, postgres_ledger as ledger, reversal, risk_analyst
 from app.services.confirmation import configure_confirmation
 from app.services.postgres_confirmation_adapter import PostgresLedgerAdapter
+from tests.auth_helpers import configure_demo, sign_in
 from tests.test_identity_postgres import account
 
 
@@ -157,3 +162,51 @@ def test_explanation_hides_customer_names_and_restores_them():
     assert seen['model'] == 'gemini-4-carbon'
     assert result['summary'] == 'Ravi and Sita owe money.'
     assert result['alerts'] == {'credit-a': {'risk': 'high', 'explanation': 'Ravi is over the limit.', 'action': 'Call Ravi.'}}
+
+
+def test_a_real_name_that_looks_like_a_label_is_not_replaced():
+    reply = json.dumps({'summary': 'Customer 1 and Customer 2 owe money. Customer 9 is unknown.', 'alerts': []})
+    client = SimpleNamespace(models=SimpleNamespace(generate_content=lambda **_: SimpleNamespace(text=reply)))
+    alerts = [dict(id='a', customer='Ravi'), dict(id='b', customer='Walk-in Customer 1')]
+    assert risk_analyst.explain(alerts, 'en', client=client)['summary'] == (
+        'Ravi and Walk-in Customer 1 owe money. Customer 9 is unknown.')
+
+
+def test_below_cost_price_cost_and_loss_agree_across_sales():
+    def sale(sale_id, price, discount=0):
+        return [dict(id=sale_id, item_description='Lamp', variant_id='v', quantity=Decimal(1), unit_price=Decimal(price),
+                     unit_cost=Decimal(500), subtotal=Decimal(price), discount_amount=Decimal(discount))]
+
+    [alert] = risk_analyst._below_cost_alerts([sale('one', 300), sale('two', 490)])
+    assert (alert['price'], alert['cost'], alert['loss'], alert['count']) == (395, 500, 210, 2)
+    [free] = risk_analyst._below_cost_alerts([sale('three', 600, discount=650)])
+    assert (free['price'], free['loss']) == (0, 500)
+
+
+def test_risk_alert_routes(monkeypatch):
+    configure_demo(monkeypatch, 'shop')
+    app = FastAPI()
+    security.install_security(app)
+    app.include_router(security.router, prefix='/api/v1')
+    app.include_router(dashboard_endpoints.router, prefix='/api/v1')
+    client = TestClient(app)
+    url = '/api/v1/dashboard/risk-alerts'
+    assert client.get(url).status_code == 401
+    sign_in(client)
+    rows = [dict(id='credit-a', kind='OVER_LIMIT', customer='Ravi', balance=Decimal('10.50'), limit=Decimal(5))]
+    monkeypatch.setattr(risk_analyst, 'risk_alerts', lambda merchant_id: rows)
+    monkeypatch.setattr(risk_analyst, 'explain', lambda alerts, language: {'language': language, 'count': len(alerts)})
+    assert client.get(url).json()[0]['balance'] == 10.5
+    assert client.post(f'{url}/explain', json={'language': 'te'}).json() == {'language': 'te', 'count': 1}
+    assert client.post(f'{url}/explain', json={'language': 'fr'}).status_code == 422
+    csrf = client.headers.pop('X-CSRF-Token')
+    assert client.post(f'{url}/explain', json={'language': 'te'}).status_code == 403
+    client.headers['X-CSRF-Token'] = csrf
+
+    def unavailable(alerts, language):
+        raise RuntimeError('Carbon is down')
+
+    monkeypatch.setattr(risk_analyst, 'explain', unavailable)
+    assert client.post(f'{url}/explain', json={'language': 'en'}).status_code == 503
+    rows.clear()
+    assert client.post(f'{url}/explain', json={'language': 'en'}).json()['alerts'] == {}
