@@ -31,9 +31,11 @@ export default function CounterpartyUdhaar({ parties = [], language = 'en', t })
                 >
                   {formatInr(p.current_udhaar_balance, language)}
                 </div>
-                <div className="text-xs text-inkSecondary">
-                  {t.activity.creditLimit}: {formatInr(p.credit_limit, language)}
-                </div>
+                {p.credit_limit != null && (
+                  <div className="text-xs text-inkSecondary">
+                    {t.activity.creditLimit}: {formatInr(p.credit_limit, language)}
+                  </div>
+                )}
               </div>
             </div>
           ))

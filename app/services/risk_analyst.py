@@ -35,23 +35,34 @@ class RiskBrief(BaseModel):
     alerts: list[ExplainedAlert]
 
 
-def _credit_alerts(conn, merchant_id):
+def _limit_kind(amount, limit):
+    if amount > limit:
+        return "OVER_LIMIT"
+    return "NEAR_LIMIT" if amount > limit * NEAR_LIMIT else None
+
+
+def _credit_alerts(conn, merchant_id, today):
     rows = conn.execute(
         """SELECT p.id,p.display_name,p.credit_limit,b.udhaar_balance FROM parties p JOIN party_balances b
         ON b.merchant_id=p.merchant_id AND b.party_id=p.id
-        WHERE p.merchant_id=%s AND b.udhaar_balance>0 ORDER BY b.udhaar_balance DESC""",
+        WHERE p.merchant_id=%s ORDER BY b.udhaar_balance DESC""",
         (merchant_id,),
     ).fetchall()
+    periods = postgres_ledger.period_credit_limits(postgres_ledger._merchant(conn, merchant_id))
+    given = postgres_ledger.credit_given(conn, merchant_id, today) if periods else {}
     alerts = []
     for row in rows:
-        limit = rules.credit_limit_or_default(row["credit_limit"])
-        balance = row["udhaar_balance"]
-        if balance <= limit * NEAR_LIMIT:
-            continue
-        alerts.append({
-            "id": f"credit-{row['id']}", "kind": "OVER_LIMIT" if balance > limit else "NEAR_LIMIT",
-            "customer": row["display_name"], "balance": balance, "limit": limit,
-        })
+        limit, balance = row["credit_limit"], row["udhaar_balance"]
+        kind = _limit_kind(balance, limit) if limit is not None else None
+        if kind:
+            alerts.append({"id": f"credit-{row['id']}", "kind": kind, "customer": row["display_name"],
+                           "balance": balance, "limit": limit})
+        for period, period_limit in periods:
+            amount = given.get(row["id"], {}).get(period, Decimal(0))
+            kind = _limit_kind(amount, period_limit)
+            if kind:
+                alerts.append({"id": f"credit-{period.lower()}-{row['id']}", "kind": kind, "period": period,
+                               "customer": row["display_name"], "credit_given": amount, "limit": period_limit})
     return alerts
 
 
@@ -116,8 +127,9 @@ def _duplicate_alerts(sales):
 
 def risk_alerts(merchant_id, *, db=None) -> list[dict]:
     with (db or postgres_ledger.get_db()).transaction(merchant_id) as conn:
-        credit = _credit_alerts(conn, merchant_id)
-        sales = _recent_sales(conn, merchant_id, datetime.now(rules.IST).date())
+        today = datetime.now(rules.IST).date()
+        credit = _credit_alerts(conn, merchant_id, today)
+        sales = _recent_sales(conn, merchant_id, today)
     return (credit + _below_cost_alerts(sales) + _duplicate_alerts(sales))[:MAX_ALERTS]
 
 

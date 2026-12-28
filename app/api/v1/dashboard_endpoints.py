@@ -93,6 +93,29 @@ def get_dashboard_parties(
         raise unavailable(logger, "dashboard.parties", exc, "Dashboard operation failed") from None
 
 
+class CreditLimits(BaseModel):
+    """New credit one customer may take before the owner must approve. None means no limit."""
+    model_config = {"extra": "forbid"}
+    daily: Optional[Decimal] = Field(ge=0, max_digits=12, decimal_places=2, allow_inf_nan=False)
+    monthly: Optional[Decimal] = Field(ge=0, max_digits=12, decimal_places=2, allow_inf_nan=False)
+
+
+@router.get("/credit-limits", summary="Get the Owner's Credit Limits")
+def get_credit_limits(identity: SessionIdentity = Depends(dashboard_identity)):
+    try:
+        return _to_json_compatible(ledger.get_credit_limits(identity.merchant_id))
+    except Exception as exc:
+        raise unavailable(logger, "dashboard.credit_limits", exc, "Unable to load credit limits") from None
+
+
+@router.post("/credit-limits", summary="Set the Owner's Credit Limits")
+def set_credit_limits(payload: CreditLimits, identity: SessionIdentity = Depends(dashboard_identity)):
+    try:
+        return _to_json_compatible(ledger.set_credit_limits(identity.merchant_id, payload.daily, payload.monthly))
+    except Exception as exc:
+        raise unavailable(logger, "dashboard.credit_limits_save", exc, "Unable to save credit limits") from None
+
+
 class ExplainRiskRequest(BaseModel):
     model_config = {"extra": "forbid"}
     language: Literal["en", "te", "hi"] = "en"

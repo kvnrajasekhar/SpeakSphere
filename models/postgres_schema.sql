@@ -26,6 +26,8 @@ CREATE TABLE merchants (
     currency text NOT NULL DEFAULT 'INR' CHECK (currency ~ '^[A-Z]{3}$'),
     stock_policy text NOT NULL DEFAULT 'BLOCK_NEGATIVE'
         CHECK (stock_policy IN ('BLOCK_NEGATIVE', 'WARN_ALLOW')),
+    daily_credit_limit numeric(18,2) CHECK (daily_credit_limit >= 0),
+    monthly_credit_limit numeric(18,2) CHECK (monthly_credit_limit >= 0),
     invoice_number_prefix text NOT NULL DEFAULT 'INV',
     next_invoice_number bigint NOT NULL DEFAULT 1 CHECK (next_invoice_number > 0),
     tax_registration_number text,

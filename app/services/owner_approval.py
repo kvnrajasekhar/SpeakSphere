@@ -9,13 +9,26 @@ from app.services import ledger as rules
 from app.services.firestore_projection import enqueue
 
 
-def policy_reasons(plan, snapshot, products, party, balance):
+def period_credit(conn, merchant_id, plan, party):
+    """The owner's daily and monthly limits, with the credit this customer already took in each."""
+    from app.services import postgres_ledger as ledger
+    limits = ledger.period_credit_limits(ledger._merchant(conn, merchant_id))
+    if plan.kind != 'sale' or plan.credit <= 0 or not limits:
+        return []
+    given = ledger.credit_given(conn, merchant_id, plan.business_date).get(party['id'], {}) if party else {}
+    return [(period, given.get(period, Decimal(0)), limit) for period, limit in limits]
+
+
+def policy_reasons(plan, snapshot, products, party, balance, periods=()):
     reasons=[]
     if plan.kind!='sale': return reasons
-    limit = rules.credit_limit_or_default(party['credit_limit'] if party else None)
-    if plan.credit > 0 and balance + plan.credit > limit:
+    limit = party['credit_limit'] if party else None
+    if limit is not None and plan.credit > 0 and balance + plan.credit > limit:
+        reasons.append(f"CREDIT_LIMIT: outstanding {balance} + credit {plan.credit} > limit {limit}")
+    for period, given, period_limit in periods:
         # to_money keeps this text, and its approval digest, the same before and after the customer is created.
-        reasons.append(f"CREDIT_LIMIT: outstanding {rules.to_money(balance)} + credit {plan.credit} > limit {limit}")
+        if given + plan.credit > period_limit:
+            reasons.append(f"{period}_CREDIT_LIMIT: already given {rules.to_money(given)} + this sale {plan.credit} > limit {period_limit}")
     gross=sum((line.line_total for line in plan.lines),Decimal(0))
     line_discounts = []
     for line, item in zip(plan.lines, snapshot.items):
@@ -44,7 +57,7 @@ def digest(reasons):
 
 
 def enforce(conn, merchant_id, candidate, plan, snapshot, products, party, balance):
-    reasons=policy_reasons(plan,snapshot,products,party,balance)
+    reasons=policy_reasons(plan,snapshot,products,party,balance,period_credit(conn,merchant_id,plan,party))
     if reasons and not conn.execute('''SELECT 1 FROM owner_approvals WHERE merchant_id=%s AND candidate_id=%s
         AND snapshot_sha256=%s AND policy_digest=%s AND approved_by=%s AND expires_at>now()''',
         (merchant_id,candidate['id'],candidate['snapshot_sha256'],digest(reasons),merchant_id)).fetchone():
@@ -69,7 +82,7 @@ def check(merchant_id,candidate_id,revision,*,approve=False,expected_policy_dige
         if party:
             balance=conn.execute('SELECT udhaar_balance FROM party_balances WHERE merchant_id=%s AND party_id=%s',
                 (merchant_id,party['id'])).fetchone()['udhaar_balance']
-        reasons=policy_reasons(plan,snapshot,products,party,balance)
+        reasons=policy_reasons(plan,snapshot,products,party,balance,period_credit(conn,merchant_id,plan,party))
         policy_digest = digest(reasons)
         if approve and expected_policy_digest != policy_digest:
             raise rules.StaleConfirmationError('Policy changed; review the current exception reasons')

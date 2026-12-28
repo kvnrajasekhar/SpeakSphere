@@ -5,10 +5,10 @@ import { explainRiskAlerts, fetchRiskAlerts } from '../../api/dashboardApi';
 import { formatInr } from '../../i18n/translations';
 
 const BADGE = { OVER_LIMIT: 'rose', NEAR_LIMIT: 'amber', BELOW_COST: 'rose', POSSIBLE_DUPLICATE: 'amber' };
-const MONEY = ['balance', 'limit', 'price', 'cost', 'loss', 'amount'];
+const MONEY = ['balance', 'credit_given', 'limit', 'price', 'cost', 'loss', 'amount'];
 
 function describe(alert, language, copy) {
-  const template = copy[`${alert.kind}_detail`] || copy.creditDetail;
+  const template = copy[`${alert.kind}_detail`] || copy[`${alert.period}_detail`] || copy.creditDetail;
   return template.replace(/\{(\w+)\}/g, (_, key) => {
     if (key === 'customer') return alert.customer || copy.walkIn;
     if (key === 'minutes') return Math.max(1, alert.minutes);

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Check, LogOut } from 'lucide-react';
+import CreditLimitsForm from './CreditLimitsForm';
 import {
   LAUNCH_LANGUAGES,
   SCRIPT_BY_LANGUAGE,
@@ -184,6 +185,8 @@ export default function AccountSettingsView({
           </div>
         </form>
       </div>
+
+      <CreditLimitsForm t={t} />
 
       <div className="bg-surface border border-stoneBorder rounded-xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>

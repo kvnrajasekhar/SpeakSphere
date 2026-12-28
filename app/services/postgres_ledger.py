@@ -36,6 +36,45 @@ def _merchant(conn, merchant_id, actor=None, lock=False):
     return row
 
 
+def period_credit_limits(merchant):
+    """The owner's per-customer limits. .get keeps sales working until the columns are migrated."""
+    limits = [("DAILY", merchant.get("daily_credit_limit")), ("MONTHLY", merchant.get("monthly_credit_limit"))]
+    return [(period, limit) for period, limit in limits if limit is not None]
+
+
+def credit_given(conn, merchant_id, day):
+    """New credit per customer on this day and in its month so far, without undone sales."""
+    rows = conn.execute(
+        """SELECT t.party_id,
+            coalesce(sum(t.credit_amount) FILTER (WHERE t.business_date=%(day)s::date),0) AS "DAILY",
+            sum(t.credit_amount) AS "MONTHLY"
+        FROM transactions t
+        WHERE t.merchant_id=%(merchant)s AND t.intent='SALE_INVOICE' AND t.party_id IS NOT NULL
+          AND t.business_date BETWEEN date_trunc('month',%(day)s::date)::date AND %(day)s::date
+          AND NOT EXISTS (SELECT 1 FROM transactions r
+              WHERE r.merchant_id=t.merchant_id AND r.reversal_of_id=t.id)
+        GROUP BY t.party_id""",
+        {"merchant": merchant_id, "day": day},
+    ).fetchall()
+    return {row["party_id"]: row for row in rows}
+
+
+def get_credit_limits(merchant_id, *, db=None):
+    with (db or get_db()).transaction(merchant_id) as conn:
+        merchant = _merchant(conn, merchant_id)
+    return {"daily": merchant.get("daily_credit_limit"), "monthly": merchant.get("monthly_credit_limit")}
+
+
+def set_credit_limits(merchant_id, daily, monthly, *, db=None):
+    with (db or get_db()).transaction(merchant_id) as conn:
+        _merchant(conn, merchant_id, merchant_id, True)
+        conn.execute(
+            "UPDATE merchants SET daily_credit_limit=%s,monthly_credit_limit=%s WHERE id=%s",
+            (daily, monthly, merchant_id),
+        )
+    return {"daily": daily, "monthly": monthly}
+
+
 def _source(
     conn, merchant, event_id, channel="WHATSAPP", message_type="text", payload=None
 ):
@@ -976,7 +1015,7 @@ def list_parties(merchant_id, *, db=None):
                 "display_name": r["display_name"],
                 "phone": r["phone_e164"],
                 "current_udhaar_balance": r["udhaar_balance"],
-                "credit_limit": rules.credit_limit_or_default(r["credit_limit"]),
+                "credit_limit": r["credit_limit"],
             }
             for r in rows
         ]
@@ -987,7 +1026,7 @@ def get_party_balance(merchant_id, party_id, *, db=None):
     row = next((r for r in rows if r["party_id"] == party_id), None)
     if not row:
         raise rules.PartyNotFoundError("Party unavailable")
-    limit = row["credit_limit"]
+    limit = row["credit_limit"] or Decimal(0)
     return rules.PartyBalance(
         party_id=party_id,
         display_name=row["display_name"],

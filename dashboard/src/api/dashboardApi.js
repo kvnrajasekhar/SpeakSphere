@@ -33,6 +33,24 @@ export async function fetchParties(merchantId) {
   }
 }
 
+export async function fetchCreditLimits() {
+  try {
+    const { data } = await apiClient.get('/api/v1/dashboard/credit-limits');
+    return data;
+  } catch (err) {
+    throw toApiError(err, 'Unable to load credit limits.');
+  }
+}
+
+export async function saveCreditLimits({ daily, monthly }) {
+  try {
+    const { data } = await apiClient.post('/api/v1/dashboard/credit-limits', { daily, monthly });
+    return data;
+  } catch (err) {
+    throw toApiError(err, 'Unable to save credit limits.');
+  }
+}
+
 export async function fetchRiskAlerts() {
   try {
     const { data } = await apiClient.get('/api/v1/dashboard/risk-alerts');
