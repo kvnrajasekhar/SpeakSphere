@@ -1,17 +1,51 @@
 # SpeakSphere
 
-SpeakSphere is a merchant transaction and inventory assistant for Indian MSMEs. The application supports live bidirectional voice and photo chat (Gemini Live via ADK/WebSocket), deterministic business validation, explicit merchant review and confirmation, and atomic PostgreSQL posting. The React dashboard shows transactions, balances, inventory variants, and durable basic PDF invoices.
+SpeakSphere is a voice-first bookkeeping assistant for small shops in India. The owner speaks, types or shows a photo in English, Telugu or Hindi. SpeakSphere prepares the sale, payment or stock entry, asks for anything that is missing, and saves it only after the owner confirms.
 
-## Current behavior
+It is made for shops that sell on udhaar (customer credit), take split cash and UPI payments, and keep their records in a notebook or from memory.
 
-- **PostgreSQL ledger:** PostgreSQL is the primary ledger backend (`models/postgres_schema.sql` + `models/migrations/`). A Firestore adapter remains for legacy emulator checks.
-- **Live voice & photo chat:** Authenticated browser sessions connect over `/api/v1/voice/live` (`app/api/v1/live_endpoints.py`, `app/services/live_agent.py`) to stream PCM audio, text, and JPEG photos into one conversation.
-- **Variant-aware inventory:** Products are tracked per variant (`product_variants` + `variant_inventory_balances`) with brand/type resolution, reorder thresholds, and revision-checked edits.
-- **Negative-stock policy:** `BLOCK_NEGATIVE` blocks sales with insufficient stock; `WARN_ALLOW` surfaces explicit stock warnings and requires owner confirmation before posting.
-- **Atomic posting & undo:** Sale, payment, journal, and inventory movements commit together after explicit confirmation with revision checks. The latest unreversed transaction can be undone via a staged reversal.
-- **Basic PDF invoice:** Confirmed sales enqueue durable PDF generation (`app/services/invoice_worker.py`, `/api/v1/workflow/invoices/*`); it is a **basic invoice**, not a certified GST invoice or KMS-signed document.
+## What it does
 
-[Recorded checks and limits](docs/TESTING.md) and [TASK_LOG.md](TASK_LOG.md) distinguish local verification from hosted Cloud Run / Cloud SQL deployment checks.
+### Sales and customer credit
+
+- **Sales by voice, text or photo:** record items, price, discount, and cash, UPI, bank or credit payments in one conversation.
+- **Customer balances:** see what each customer owes and record repayments.
+- **Credit limits:** the owner sets daily and monthly credit limits per customer. A sale over a limit waits for the owner's separate approval.
+- **PDF invoices:** download or share a basic invoice for each confirmed sale. It is not a certified GST invoice.
+- **Undo:** reverse the latest saved entry. The original record stays in the ledger.
+
+### Stock
+
+- **Supplier bill to stock:** photograph a supplier's bill and SpeakSphere reads the items, asks for missing details, converts boxes to pieces, and prepares one stock entry. It blocks a supplier's bill number that was already added.
+- **Stock by brand or type:** each one has its own unit, selling price, purchase cost and low-stock level.
+- **Stock warnings:** see low stock and shortages before confirming. The shop's setting decides whether a sale without enough stock is blocked or only warned about.
+
+### Daily overview
+
+- **Business summary by voice:** ask "How is business today?" to hear sales, money received, credit given and items to restock.
+- **Risk alerts:** see customers over or near their credit limit, items sold below cost, and possible duplicate sales. **Explain with SpeakSphere Agent** says why each alert matters and suggests a next step.
+- **Chat that continues:** the conversation stays after a page reload, and a waiting draft can still be changed.
+- **Dashboard:** transactions, balances, stock and invoices in English, Telugu and Hindi, on phone and desktop.
+
+## How your records stay safe
+
+- **Nothing is saved without confirmation.** The assistant only prepares drafts.
+- **Everything is saved together.** The sale, payment, customer balance and stock change are all saved, or none are.
+- **Each shop's data is separate,** enforced by PostgreSQL row-level security.
+- **Alerts come from the ledger.** Database queries find the risks. The AI only explains them, and customer names are replaced with labels first.
+
+SpeakSphere does not record shop expenses or what the shop owes its suppliers, so it does not report profit.
+
+## Built with
+
+| Part | Technology |
+| --- | --- |
+| Live voice and photo chat | `gemini-3.8-live` with Google's Agent Development Kit |
+| Risk alert explanations | `gemini-4-carbon` |
+| Backend | FastAPI on Cloud Run |
+| Ledger | PostgreSQL on Cloud SQL |
+| Invoice files | Cloud Storage |
+| Dashboard | React and Vite |
 
 ## Local setup
 
@@ -29,7 +63,7 @@ On the prepared development Mac, `scripts/run_postgres_demo.py` launches the loc
 
 ```mermaid
 flowchart LR
-    Input[Text or uploaded media] --> Extract[Gemini proposal]
+    Input[Voice, text or photo] --> Extract[Gemini proposal]
     Extract --> Validate[Deterministic validation]
     Validate --> Candidate[Persisted candidate]
     Candidate --> Review[Merchant review and confirmation]
