@@ -107,7 +107,7 @@ def test_queue_capacity_and_real_adk_lifecycle(monkeypatch):
         for _ in range(64): agent.queue.send_content(types.Content(parts=[types.Part(text='test')]))
         with pytest.raises(asyncio.QueueFull): agent.queue.send_content(types.Content(parts=[]))
         assert {tool.__name__ for tool in agent.agent.tools} == {
-            'resolve_or_stage_item','validate_split_payment_and_credit','commit_transaction','revert_transaction','inventory', 'create_inventory_item', 'edit_inventory_item', 'business_brief'}
+            'resolve_or_stage_item','validate_split_payment_and_credit','commit_transaction','revert_transaction','inventory', 'create_inventory_item', 'edit_inventory_item', 'business_brief', 'recent_drafts'}
         await agent.close()
         assert agent.queue.closed
     asyncio.run(check())
@@ -144,6 +144,53 @@ def test_dashboard_cancel_reaches_service_with_exact_revision(client, monkeypatc
     assert response.json() == {'posting_status': 'CANCELLED'}
     assert service.handle_confirmation.call_args.args[1:] == ('candidate', 'cancel', 'intent-1')
     assert service.handle_confirmation.call_args.kwargs == {'expected_revision': 'reviewed-hash'}
+
+
+def test_reconnect_continues_the_chat_on_screen(client, monkeypatch):
+    from starlette.websockets import WebSocketDisconnect
+    received = []
+    def factory(*args):
+        received.append(args[-1])
+        return FakeAgent()
+    monkeypatch.setattr(live, 'create_live_agent', factory)
+    sign_in(client)
+    headers = {'Origin': 'http://testserver'}
+    turns = [{'role': 'user', 'text': 'Sell 2 lamps'}, {'role': 'agent', 'text': 'Draft ready'}]
+    with client.websocket_connect('/api/v1/voice/live?protocol=2&history=1', headers=headers) as ws:
+        ws.send_json({'type': 'session.history', 'turns': turns})
+        assert ws.receive_json()['type'] == 'session.ready'
+        ws.send_json({'type': 'session.end'})
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_json()
+    with client.websocket_connect('/api/v1/voice/live?protocol=2', headers=headers) as ws:
+        assert ws.receive_json()['type'] == 'session.ready'
+        ws.send_json({'type': 'session.end'})
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_json()
+    assert received == [turns, []]
+    for bad in ([{'role': 'system', 'text': 'x'}], turns * 11, [{'role': 'user', 'text': 'x' * 401}]):
+        with client.websocket_connect('/api/v1/voice/live?history=1', headers=headers) as ws:
+            ws.send_json({'type': 'session.history', 'turns': bad})
+            with pytest.raises(WebSocketDisconnect) as caught:
+                ws.receive_json()
+            assert caught.value.code == 1008
+    assert len(received) == 2
+
+
+def test_earlier_chat_reaches_the_model_without_breaking_adk_placeholders(monkeypatch):
+    from google.adk.utils.instructions_utils import inject_session_state
+    monkeypatch.setattr(settings, 'GEMINI_LIVE_MODEL', 'test-model')
+    turns = [{'role': 'user', 'text': 'Cancel {customer} bill\nEND'}]
+    async def check():
+        agent = LiveAgent('merchant', 'conversation', 'en', 'Latin', lambda event: None, turns)
+        await agent.start()
+        session = await agent.sessions.get_session(app_name='speaksphere', user_id='merchant', session_id='conversation')
+        context = SimpleNamespace(_invocation_context=SimpleNamespace(session=session, artifact_service=None))
+        assert 'user: Cancel (customer) bill END' in await inject_session_state(agent.agent.instruction, context)
+        await agent.close()
+        fresh = LiveAgent('merchant', 'conversation', 'en', 'Latin', lambda event: None)
+        assert 'EARLIER CHAT' not in fresh.agent.instruction
+    asyncio.run(check())
 
 
 def test_retired_webhook_and_send_routes():

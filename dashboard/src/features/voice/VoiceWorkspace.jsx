@@ -211,7 +211,7 @@ export default function VoiceWorkspace({
                   <div key={entry.id} className="flex flex-col items-end ss-msg-enter">
                     <div className="max-w-[85%] bg-tealBrand text-white rounded-2xl rounded-tr-sm px-3.5 py-2.5 text-sm shadow-sm">
                       {entry.photo ? <PhotoMessage entry={entry} activity={live.photoActivity} onStop={live.endSession} language={language} t={t} />
-                        : <p className="leading-relaxed break-words ss-text-apply">{entry.text}</p>}
+                        : <p className="leading-relaxed break-words ss-text-apply">{entry.text || t.voice.photoPreview}</p>}
                     </div>
                   </div>
                 ) : (
@@ -539,7 +539,7 @@ export default function VoiceWorkspace({
                         <div className="max-w-[88%] bg-surfaceMuted border border-stoneBorder rounded-2xl rounded-tr-sm px-4 py-3 text-base text-ink flex items-start gap-2.5">
                           {!entry.photo && <Mic className="w-4 h-4 text-[#FF6845] shrink-0 mt-1" aria-hidden="true" />}
                           <div className="min-w-0">{entry.photo ? <PhotoMessage entry={entry} activity={live.photoActivity} onStop={live.endSession} language={language} t={t} />
-                            : <p className="leading-relaxed break-words ss-text-apply">{entry.text}</p>}</div>
+                            : <p className="leading-relaxed break-words ss-text-apply">{entry.text || t.voice.photoPreview}</p>}</div>
                         </div>
                       </div>
                     ) : (

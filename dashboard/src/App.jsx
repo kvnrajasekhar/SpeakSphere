@@ -360,6 +360,7 @@ export default function App() {
 
   const live = useLiveVoice({
     enabled: Boolean(session && !session.needs_onboarding && MERCHANT_ID && !onboardingActive),
+    merchantId: MERCHANT_ID,
     onCandidateEvent: handleCandidateEvent,
     onCandidateResult: handleCandidateResult,
     onRecoveryNeeded: reconcileWorkflowState,
@@ -435,6 +436,7 @@ export default function App() {
       setLoginError(err.message);
       return;
     }
+    live.clearChat();
     setSession(null);
     setOnboardingActive(false);
     setOnboarding(null);

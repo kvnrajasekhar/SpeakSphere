@@ -283,6 +283,31 @@ def list_candidates(merchant_id, *, db=None):
         return result
 
 
+def recent_drafts(merchant_id, *, db=None):
+    """The latest drafts in any state, so the voice agent can answer questions about them."""
+    with (db or get_db()).transaction(merchant_id) as conn:
+        _merchant(conn, merchant_id)
+        rows = conn.execute(
+            """SELECT c.id, c.extracted_snapshot AS snap,
+            CASE WHEN EXISTS(SELECT 1 FROM transactions t JOIN transactions r
+                    ON r.merchant_id=t.merchant_id AND r.reversal_of_id=t.id
+                    WHERE t.merchant_id=c.merchant_id AND t.candidate_id=c.id) THEN 'UNDONE'
+                WHEN c.posting_status='POSTED' THEN 'SAVED'
+                WHEN c.posting_status NOT IN ('PENDING_CONFIRMATION','NEEDS_REVIEW') THEN c.posting_status
+                WHEN c.expires_at<=now() THEN 'EXPIRED' ELSE 'WAITING' END AS status,
+            floor(extract(epoch FROM now()-c.created_at)/60)::int AS minutes_ago
+            FROM transaction_candidates c
+            WHERE c.merchant_id=%s AND c.extracted_snapshot->>'transaction_type'<>'reversal'
+            ORDER BY c.created_at DESC LIMIT 5""",
+            (merchant_id,),
+        ).fetchall()
+    return [{'candidate_id': str(row['id']), 'status': row['status'], 'drafted_minutes_ago': row['minutes_ago'],
+             'type': row['snap'].get('transaction_type'), 'customer': row['snap'].get('buyer_name'),
+             'total': row['snap'].get('total_amount'),
+             'items': [{key: item.get(key) for key in ('item_name', 'variant_label', 'quantity', 'unit')}
+                       for item in row['snap'].get('items') or []]} for row in rows]
+
+
 def missing_sale_items(merchant_id, candidate, *, db=None):
     from app.services.catalog_resolution import CatalogClarification, resolve_item
     missing = []

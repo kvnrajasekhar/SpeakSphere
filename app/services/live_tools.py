@@ -102,6 +102,7 @@ class LiveTools:
             existing_cid = self._active_inventory_op[op_key]
             existing = svc._owned(merchant, existing_cid)
             if existing.status == 'AWAITING_CONFIRMATION' and existing.expires_at > svc.clock():
+                self._current_inventory_op_key = op_key
                 facts = existing.candidate.model_dump()
                 facts.update(candidate.model_dump(exclude_unset=True, exclude_none=True))
                 old_items = {_item_merge_key(item): item for item in existing.candidate.items}
@@ -119,9 +120,12 @@ class LiveTools:
                     self.merchant_id, existing_cid, existing.revision, tx,
                     'Voice transaction clarification', svc.clock(),
                 ), op_key
-            return existing, op_key
-
-        source_id = f'voice:{self.conversation_id}:{op_key}' if op_key else fallback_source_id
+            if existing.status == 'COMMITTED':
+                return existing, op_key
+            # A cancelled or expired draft is finished, so the same operation starts a new one.
+            source_id = f'voice:{self.conversation_id}:{op_key}:after:{existing_cid}'
+        else:
+            source_id = f'voice:{self.conversation_id}:{op_key}' if op_key else fallback_source_id
         candidate = BusinessValidator.validate_candidate(candidate)
         row = svc.stage(merchant, source_id, 0, candidate)
         if op_key:
@@ -250,6 +254,23 @@ class LiveTools:
             }
         finally:
             await self.emit({'type': 'tool_trace', 'tool': 'business_brief', 'phase': 'finished',
+                'duration_ms': round((perf_counter() - started) * 1000, 2)})
+
+    async def recent_drafts(self) -> dict:
+        """Read the merchant's latest drafts, newest first, with status WAITING, SAVED, CANCELLED, EXPIRED or UNDONE. A WAITING draft has the operation_id that changes it. Never modifies anything."""
+        from app.services.postgres_ledger import recent_drafts
+        started = perf_counter()
+        await self.emit({'type': 'tool_trace', 'tool': 'recent_drafts', 'phase': 'started'})
+        try:
+            drafts = await run_in_threadpool(recent_drafts, self.merchant_id)
+            for draft in drafts:
+                candidate_id = draft.pop('candidate_id')
+                if draft['status'] == 'WAITING':
+                    # Lets this connection change a draft that an earlier connection made.
+                    self._active_inventory_op[candidate_id] = draft['operation_id'] = candidate_id
+            return {'drafts': json.loads(json.dumps(drafts, default=str))}
+        finally:
+            await self.emit({'type': 'tool_trace', 'tool': 'recent_drafts', 'phase': 'finished',
                 'duration_ms': round((perf_counter() - started) * 1000, 2)})
 
     async def edit_inventory_item(self, variant_id: str, revision: str, request_id: str, changes_json: str) -> dict:

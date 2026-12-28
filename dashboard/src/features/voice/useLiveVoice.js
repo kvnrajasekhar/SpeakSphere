@@ -38,13 +38,44 @@ function combineTranscript(previous, incoming) {
   return `${previous}${/\s$/.test(previous) || /^\s|^[.,!?;:]/.test(incoming) ? '' : ' '}${incoming}`;
 }
 
-function buildLiveWebSocketUrl() {
+// Session chat survives a page reload in this tab only. Photos are too large to keep.
+const chatKey = (merchantId) => `speaksphere:chat:${merchantId}`;
+
+function loadChat(merchantId) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(chatKey(merchantId)));
+    return { transcripts: saved?.transcripts || [], toolTraces: saved?.toolTraces || [] };
+  } catch {
+    return { transcripts: [], toolTraces: [] };
+  }
+}
+
+function saveChat(merchantId, transcripts, toolTraces) {
+  try {
+    sessionStorage.setItem(chatKey(merchantId), JSON.stringify({
+      transcripts: transcripts.map(({ id, role, text, photo, photoRemoved }) => (
+        { id, role, text, finished: true, photoRemoved: Boolean(photo || photoRemoved) })),
+      toolTraces,
+    }));
+  } catch {
+    // Storage is full or blocked. The chat still works until the next reload.
+  }
+}
+
+function historyTurns(transcripts) {
+  // Spreading keeps emoji whole when a long message is cut.
+  return transcripts.slice(-20).map(({ role, text, photo, photoRemoved }) => (
+    { role, text: [...`${photo || photoRemoved ? '[photo] ' : ''}${text || ''}`].slice(0, 400).join('') }));
+}
+
+function buildLiveWebSocketUrl(hasHistory) {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${protocol}//${window.location.host}/api/v1/voice/live?protocol=2`;
+  return `${protocol}//${window.location.host}/api/v1/voice/live?protocol=2${hasHistory ? '&history=1' : ''}`;
 }
 
 export default function useLiveVoice({
   enabled,
+  merchantId,
   onCandidateEvent,
   onCandidateResult,
   onRecoveryNeeded,
@@ -67,12 +98,36 @@ export default function useLiveVoice({
   const [toolTraces, setToolTraces] = useState([]);
   const [photoActivity, setPhotoActivity] = useState(null);
 
+  const transcriptsRef = useRef(transcripts);
+  transcriptsRef.current = transcripts;
+
+  useEffect(() => {
+    const chat = merchantId ? loadChat(merchantId) : { transcripts: [], toolTraces: [] };
+    setTranscripts(chat.transcripts);
+    setToolTraces(chat.toolTraces);
+  }, [merchantId]);
+
+  useEffect(() => {
+    if (merchantId && (transcripts.length || toolTraces.length)) saveChat(merchantId, transcripts, toolTraces);
+  }, [merchantId, transcripts, toolTraces]);
+
+  const clearChat = useCallback(() => {
+    try {
+      sessionStorage.removeItem(chatKey(merchantId));
+    } catch {
+      // Storage is blocked, so nothing was saved.
+    }
+    setTranscripts([]);
+    setToolTraces([]);
+  }, [merchantId]);
+
   const wsRef = useRef(null);
   const connectPromiseRef = useRef(null);
   const manualCloseRef = useRef(false);
   const reconnectAttemptRef = useRef(0);
   const reconnectTimerRef = useRef(null);
   const wantMicRef = useRef(false);
+  const awaitingReplyRef = useRef(false);
   const speakerMutedRef = useRef(false);
 
   const captureCtxRef = useRef(null);
@@ -426,7 +481,9 @@ export default function useLiveVoice({
     setConnectionState((prev) => (prev === 'reconnecting' ? 'reconnecting' : 'connecting'));
 
     connectPromiseRef.current = new Promise((resolve, reject) => {
-      const ws = new WebSocket(buildLiveWebSocketUrl());
+      // Read now: a message being sent with this connection is not history yet.
+      const turns = historyTurns(transcriptsRef.current);
+      const ws = new WebSocket(buildLiveWebSocketUrl(turns.length > 0));
       ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
 
@@ -434,6 +491,7 @@ export default function useLiveVoice({
 
       ws.onopen = () => {
         reconnectAttemptRef.current = 0;
+        if (turns.length) ws.send(JSON.stringify({ type: 'session.history', turns }));
       };
 
       ws.onmessage = (event) => {
@@ -535,14 +593,16 @@ export default function useLiveVoice({
               photoResponse(msg.photo_request_id, 'Text');
               mergeTranscript('agent', msg.text, false);
             } else {
+              awaitingReplyRef.current = true;
               mergeTranscript('user', msg.text, msg.finished);
             }
             if (msg.role === 'user' && msg.finished) {
-              setConnectionState((curr) => (curr === 'listening' ? 'processing' : curr));
+              setConnectionState((curr) => (['listening', 'idle'].includes(curr) ? 'processing' : curr));
             }
             break;
           }
           case 'turn.complete': {
+            awaitingReplyRef.current = false;
             if (photoActivityRef.current?.id === msg.photo_request_id
                 && !['error', 'stopped'].includes(photoActivityRef.current.phase)) updatePhoto(msg.photo_request_id, { phase: 'done' });
             setTranscripts((prev) => {
@@ -608,6 +668,7 @@ export default function useLiveVoice({
           }
           case 'error': {
             if (msg.code === 'PHOTO_INVALID' && photoRequestRef.current?.id === msg.request_id) {
+              awaitingReplyRef.current = false;
               updatePhoto(msg.request_id, { phase: 'error' });
               setConnectionState(wantMicRef.current ? 'listening' : 'idle');
               photoRequestRef.current.reject(new Error('PHOTO_INVALID'));
@@ -644,6 +705,7 @@ export default function useLiveVoice({
       };
 
       ws.onclose = (event) => {
+        awaitingReplyRef.current = false;
         photoRequestRef.current?.reject(new Error('PHOTO_DISCONNECTED'));
         const currentPhoto = photoActivityRef.current;
         if (currentPhoto && !['done', 'error', 'stopped', 'replayed'].includes(currentPhoto.phase)) {
@@ -821,7 +883,7 @@ export default function useLiveVoice({
 
   const stopMicrophone = useCallback(() => {
     stopMicCapture(true);
-    setConnectionState((curr) => (curr === 'listening' ? 'processing' : curr));
+    setConnectionState((curr) => (curr !== 'listening' ? curr : awaitingReplyRef.current ? 'processing' : 'idle'));
   }, [stopMicCapture]);
 
   const endSession = useCallback(() => {
@@ -865,6 +927,7 @@ export default function useLiveVoice({
 
     const ok = sendJson({ type: 'text', text: trimmed });
     if (ok) {
+      awaitingReplyRef.current = true;
       setConnectionState('processing');
     }
     return ok;
@@ -930,6 +993,7 @@ export default function useLiveVoice({
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
       ws.send(JSON.stringify({ type: 'photo.end', request_id: requestId }));
+      awaitingReplyRef.current = true;
       setConnectionState('processing');
       await acknowledged;
       photoAccepted = true;
@@ -1035,6 +1099,7 @@ export default function useLiveVoice({
     startMicrophone,
     stopMicrophone,
     endSession,
+    clearChat,
     reconnect: connectSocket,
     sendTextCommand,
     sendPhotoCommand,

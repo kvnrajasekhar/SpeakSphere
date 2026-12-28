@@ -147,6 +147,8 @@ export const translations = {
         commit_transaction: 'Waiting for your confirmation',
         revert_transaction: 'Preparing sale undo',
         inventory: 'Checking inventory',
+        business_brief: 'Preparing business summary',
+        recent_drafts: 'Checking recent drafts',
       },
       phases: {
         started: 'In progress',
@@ -473,6 +475,8 @@ export const translations = {
         commit_transaction: 'మీ నిర్ధారణ కోసం వేచి ఉంది',
         revert_transaction: 'అమ్మకం రద్దు సిద్ధం చేస్తోంది',
         inventory: 'స్టాక్ తనిఖీ చేస్తోంది',
+        business_brief: 'వ్యాపార సారాంశం సిద్ధం చేస్తోంది',
+        recent_drafts: 'ఇటీవలి డ్రాఫ్ట్‌లు తనిఖీ చేస్తోంది',
       },
       phases: {
         started: 'జరుగుతోంది',
@@ -799,6 +803,8 @@ export const translations = {
         commit_transaction: 'आपकी पुष्टि की प्रतीक्षा है',
         revert_transaction: 'बिक्री वापसी तैयार कर रहे हैं',
         inventory: 'स्टॉक जांच रहे हैं',
+        business_brief: 'व्यापार सारांश तैयार कर रहे हैं',
+        recent_drafts: 'हाल के ड्राफ़्ट जांच रहे हैं',
       },
       phases: {
         started: 'प्रगति पर',

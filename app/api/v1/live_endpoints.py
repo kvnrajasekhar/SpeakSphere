@@ -26,6 +26,8 @@ logger = logging.getLogger(__name__)
 MAX_SESSION_SECONDS = 300
 IDLE_SECONDS = 60
 MAX_PHOTO_BYTES = 2 * 1024 * 1024
+HISTORY_SECONDS = 5
+MAX_HISTORY_CHARS = 20000
 
 
 class LiveCommand(BaseModel):
@@ -38,6 +40,26 @@ class LiveCommand(BaseModel):
     request_id: str = Field(default='', max_length=128)
     byte_count: int = Field(default=0, ge=0, le=MAX_PHOTO_BYTES)
     data: str = Field(default='', max_length=6000)
+
+
+class ChatTurn(BaseModel):
+    model_config = {'extra': 'forbid'}
+    role: Literal['user', 'agent']
+    text: str = Field(max_length=400)
+
+
+class SessionHistory(BaseModel):
+    model_config = {'extra': 'forbid'}
+    type: Literal['session.history']
+    turns: list[ChatTurn] = Field(max_length=20)
+
+
+async def receive_history(ws):
+    """Read the chat still on the merchant's screen, so a new connection can continue it."""
+    raw = await asyncio.wait_for(ws.receive_text(), timeout=HISTORY_SECONDS)
+    if len(raw) > MAX_HISTORY_CHARS:
+        raise ValueError('History too large')
+    return [turn.model_dump() for turn in SessionHistory.model_validate_json(raw).turns]
 
 
 def validate_photo(content):
@@ -79,8 +101,9 @@ async def live_voice(ws: WebSocket, identity: SessionIdentity = Depends(dashboar
     tasks = []
     terminal_event, close_code, close_reason = None, 1000, ''
     try:
+        history = await receive_history(ws) if ws.query_params.get('history') == '1' else []
         agent = create_live_agent(identity.merchant_id, uuid4().hex,
-            ws.session.get('preferred_language', 'en'), ws.session.get('script_preference', 'Latin'), emit)
+            ws.session.get('preferred_language', 'en'), ws.session.get('script_preference', 'Latin'), emit, history)
         await agent.start()
         await ws.send_json({'type': 'session.ready', 'protocol_version': 1,
             'binary_protocol': binary_protocol,
