@@ -3,18 +3,16 @@ import {
   AlertTriangle,
   ArrowDown,
   CheckCircle2,
-  Download,
   Edit3,
   FileText,
   MessageSquare,
   RefreshCw,
-  Share2,
   ShieldAlert,
   X,
 } from 'lucide-react';
 import Badge from '../../components/common/Badge';
 import InventoryAdjustmentCard from './InventoryAdjustmentCard';
-import { fetchInvoicePdfBlob } from '../../api/dashboardApi';
+import InvoiceActions from '../transactions/InvoiceActions';
 import { formatInr, formatTemplate } from '../../i18n/translations';
 
 const nameKey = (name) => String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -40,11 +38,13 @@ export default function SaleReviewCard({
   candidateActions = new Map(),
   candidates = [],
   parties = [],
+  transactions = [],
   selectedCandidateId,
   onSelectCandidate,
   validationByCandidate = {},
   savedReceipt,
   onClearSavedReceipt,
+  onInvoiceCreated,
   conversationId,
   requestId,
   onApproveException,
@@ -81,9 +81,6 @@ export default function SaleReviewCard({
   const [confirming, setConfirming] = useState(false);
   const [cancelling, setCancelling] = useState(false);
 
-  const [pdfState, setPdfState] = useState('idle'); // idle | preparing | ready | failed
-  const [pdfNotice, setPdfNotice] = useState('');
-  const [cachedPdf, setCachedPdf] = useState(null);
   const actionBarRef = useRef(null);
 
   useEffect(() => {
@@ -106,57 +103,6 @@ export default function SaleReviewCard({
     setIsEditing(false);
     setClarifyAnswer('');
   }, [active?.candidateId, active?.revision]);
-
-  useEffect(() => {
-    setPdfState('idle');
-    setPdfNotice('');
-    setCachedPdf(null);
-  }, [savedReceipt?.transactionId]);
-
-  const handleDownloadPdf = async () => {
-    if (!savedReceipt?.transactionId) return;
-    setPdfState('preparing');
-    setPdfNotice('');
-    try {
-      const result = cachedPdf || (await fetchInvoicePdfBlob(savedReceipt.transactionId));
-      setCachedPdf(result);
-      const url = URL.createObjectURL(result.blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = result.filename;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setPdfState('ready');
-    } catch {
-      setPdfState('failed');
-    }
-  };
-
-  const handleSharePdf = async () => {
-    if (!savedReceipt?.transactionId) return;
-    setPdfNotice('');
-    try {
-      const result = cachedPdf || (await fetchInvoicePdfBlob(savedReceipt.transactionId));
-      setCachedPdf(result);
-      const file = new File([result.blob], result.filename, { type: 'application/pdf' });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          title: result.filename,
-          text: t.review.statusSaved,
-          files: [file],
-        });
-        setPdfState('ready');
-      } else {
-        setPdfNotice(t.review.shareUnsupported);
-      }
-    } catch (err) {
-      // User cancelling native share sheet is not an error
-      if (err?.name === 'AbortError') return;
-      setPdfNotice(t.review.shareUnsupported);
-    }
-  };
 
   const isInventoryActive = active && INVENTORY_TYPES.has(active.snapshot?.transaction_type);
   const isInventorySaved = !active && savedReceipt?.isInventory;
@@ -183,6 +129,7 @@ export default function SaleReviewCard({
   }
 
   if (!active && savedReceipt) {
+    const sale = transactions.find((txn) => txn.txn_id === savedReceipt.transactionId && txn.intent === 'SALE_INVOICE');
     return (
       <section
         aria-label={t.review.title}
@@ -214,48 +161,11 @@ export default function SaleReviewCard({
           </div>
         )}
 
-        <div className="bg-surfaceMuted border border-stoneBorder rounded-xl p-4 space-y-3">
-          <div className="flex items-center gap-2 text-sm font-medium text-ink">
-            <FileText className="w-4 h-4 text-tealBrand" aria-hidden="true" />
-            <span>
-              {pdfState === 'preparing'
-                ? t.review.invoicePreparing
-                : pdfState === 'failed'
-                ? t.review.invoiceFailed
-                : t.review.invoiceReady}
-            </span>
+        {sale && (
+          <div className="flex flex-wrap items-center gap-2.5">
+            <InvoiceActions key={sale.txn_id} txn={sale} onCreated={onInvoiceCreated} language={language} t={t} />
           </div>
-
-          <div className="flex flex-wrap gap-2.5">
-            <button
-              type="button"
-              disabled={pdfState === 'preparing'}
-              onClick={handleDownloadPdf}
-              className="min-h-[44px] px-4 py-2 rounded-lg bg-tealBrand hover:bg-tealBrand-hover text-white text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-50"
-            >
-              {pdfState === 'preparing' ? (
-                <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <Download className="w-4 h-4" aria-hidden="true" />
-              )}
-              <span>{pdfState === 'failed' ? t.review.retryPdf : t.review.downloadPdf}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={pdfState === 'preparing'}
-              onClick={handleSharePdf}
-              className="min-h-[44px] px-4 py-2 rounded-lg border border-stoneBorder bg-surface hover:bg-surfaceHover text-ink text-sm font-medium inline-flex items-center gap-2 disabled:opacity-50"
-            >
-              <Share2 className="w-4 h-4 text-tealBrand" aria-hidden="true" />
-              <span>{t.review.shareInvoice}</span>
-            </button>
-          </div>
-
-          {savedReceipt.invoiceNumber && <p className="text-sm text-inkSecondary">{savedReceipt.invoiceNumber}</p>}
-          {pdfNotice && <p className="text-sm text-inkSecondary">{pdfNotice}</p>}
-        </div>
-
+        )}
 
         <button
           type="button"

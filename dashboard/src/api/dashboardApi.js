@@ -60,6 +60,24 @@ export async function saveCreditLimits({ daily, monthly }) {
   }
 }
 
+export async function fetchShopAddress() {
+  try {
+    const { data } = await apiClient.get('/api/v1/dashboard/shop-address');
+    return data.address || '';
+  } catch (err) {
+    throw toApiError(err, 'Unable to load the shop address.');
+  }
+}
+
+export async function saveShopAddress(address) {
+  try {
+    const { data } = await apiClient.post('/api/v1/dashboard/shop-address', { address });
+    return data.address;
+  } catch (err) {
+    throw toApiError(err, 'Unable to save the shop address.');
+  }
+}
+
 export async function fetchRiskAlerts() {
   try {
     const { data } = await apiClient.get('/api/v1/dashboard/risk-alerts');
@@ -177,6 +195,15 @@ export async function reviewCandidate(candidateId, candidateFacts, note, revisio
     return data;
   } catch (err) {
     throw toApiError(err, 'Still requires review.');
+  }
+}
+
+export async function createInvoice(txnId, buyerName) {
+  try {
+    const { data } = await apiClient.post(`/api/v1/workflow/invoices/${encodeURIComponent(txnId)}`, { buyer_name: buyerName });
+    return data;
+  } catch (err) {
+    throw toApiError(err, 'Invoice could not be created');
   }
 }
 

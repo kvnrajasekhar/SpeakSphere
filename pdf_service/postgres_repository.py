@@ -18,6 +18,10 @@ class PostgresInvoiceRepository:
             ).fetchone()
             if not row:
                 raise ValueError("Committed sale invoice unavailable")
+            payments = conn.execute(
+                "SELECT method,sum(amount) AS amount FROM payments WHERE merchant_id=%s AND transaction_id=%s GROUP BY method ORDER BY method",
+                (merchant_id, transaction_id),
+            ).fetchall()
             return CommittedSale(
                 merchant_id=merchant_id,
                 transaction_id=transaction_id,
@@ -25,8 +29,10 @@ class PostgresInvoiceRepository:
                 intent="SALE_INVOICE",
                 merchant_name=row["merchant_snapshot"]["business_name"],
                 merchant_address=row["merchant_snapshot"].get("address") or "",
+                merchant_phone=row["merchant_snapshot"].get("phone") or "",
                 buyer_name=row["buyer_snapshot"]["display_name"],
                 buyer_address=row["buyer_snapshot"].get("address") or "",
+                buyer_phone=row["buyer_snapshot"].get("phone") or "",
                 invoice_number=row["invoice_number"],
                 invoice_date=row["invoice_date"],
                 currency=row["currency"],
@@ -37,6 +43,7 @@ class PostgresInvoiceRepository:
                 total=row["total_amount"],
                 paid=row["amount_paid"],
                 due=row["amount_due"],
+                payments=[(p["method"], p["amount"]) for p in payments],
             )
 
     def associate_invoice(self, merchant_id, transaction_id, artifact):

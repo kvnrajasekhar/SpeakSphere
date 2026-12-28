@@ -254,6 +254,11 @@ export default function App() {
     }
   }, [MERCHANT_ID]);
 
+  // A search left in Activity must not hide the sale that was just saved.
+  useEffect(() => {
+    if (activeTab !== 'activity' && txnSearchRef.current) handleSearchTransactions('');
+  }, [activeTab, handleSearchTransactions]);
+
   const reconcileWorkflowState = useCallback(async () => {
     if (!MERCHANT_ID) return;
     try {
@@ -725,11 +730,13 @@ export default function App() {
               inventory={inventory}
               candidates={candidates}
               parties={parties}
+              transactions={transactions}
               selectedCandidateId={selectedCandidateId}
               onSelectCandidate={setSelectedCandidateId}
               validationByCandidate={validationByCandidate}
               savedReceipt={savedReceipt}
               onClearSavedReceipt={() => setSavedReceipt(null)}
+              onInvoiceCreated={() => fetchDashboardData()}
               getRequestId={getStableRequestId}
               onApproveException={handleApproveException}
               onConfirmSale={handleConfirmSale}
@@ -759,7 +766,7 @@ export default function App() {
               transactions={transactions}
               candidates={candidates}
               parties={parties}
-              onPartySaved={() => fetchDashboardData()}
+              onDataChanged={() => fetchDashboardData()}
               validationByCandidate={validationByCandidate}
               onApproveException={handleApproveException}
               onCancelDraft={handleCancelDraft}

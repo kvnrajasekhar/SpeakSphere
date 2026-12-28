@@ -28,7 +28,7 @@ def test_sale_undo_restores_stock_money_and_is_idempotent(account):
         assert conn.execute('SELECT sum(quantity_delta) AS n FROM inventory_movements').fetchone()['n']==0
         assert conn.execute("SELECT sum(CASE direction WHEN 'RECEIVED' THEN amount ELSE -amount END) AS n FROM payments").fetchone()['n']==0
         assert conn.execute('SELECT count(*) AS n FROM transactions').fetchone()['n']==2
-        assert conn.execute('SELECT count(*) AS n FROM invoices').fetchone()['n']==1
+        assert conn.execute('SELECT count(*) AS n FROM invoices').fetchone()['n']==0
         sums=conn.execute('SELECT account_code,sum(debit-credit) AS n FROM journal_lines GROUP BY account_code').fetchall()
         assert all(r['n']==0 for r in sums)
     with pytest.raises(ledger.rules.InvalidStateError):

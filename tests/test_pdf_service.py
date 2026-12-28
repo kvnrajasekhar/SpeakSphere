@@ -1,4 +1,5 @@
 from datetime import date
+from decimal import Decimal
 from io import BytesIO
 import pytest
 from pydantic import ValidationError
@@ -6,7 +7,7 @@ from pypdf import PdfReader
 from app.services.confirmation import AuthenticatedMerchant
 from pdf_service import CommittedSale, InvoiceService, LocalArtifactStore
 from models.canonical import MessageType, OutboundMessage
-from pdf_service.generate_invoice import render_invoice
+from pdf_service.generate_invoice import _money, _rupees_in_words, _text, render_invoice
 
 
 def committed_sale(currency="INR", count=3, **changes):
@@ -48,13 +49,35 @@ def test_invoice_committed_totals_and_wrapped_multiple_pages(tmp_path, currency)
     reader = PdfReader(tmp_path / artifact.storage_key)
     text = "\n".join(page.extract_text() for page in reader.pages)
     assert len(reader.pages) >= 3
-    assert "BASIC INVOICE" in text and "Not a GST tax invoice" in text
-    assert "INV-2026-0042" in text and "2026-11-20" in text
+    assert "INVOICE" in text and "This is not a GST tax invoice" in text
+    assert "INV-2026-0042" in text and "20 Nov 2026" in text and "PARTLY PAID" in text
     assert "Ravi & Sons <Wholesale>" in text
     for amount in (sale.subtotal, sale.discount, sale.tax, sale.total, sale.paid, sale.due):
-        assert f"{currency} {amount:,.2f}" in text
+        assert _money(amount, currency) in text
     assert "Item 31" in text
-    assert "Quantity" in text and "Unit price" in text
+    assert "Phone:" in text  # the label is printed even without a number
+
+
+def test_rupee_amounts_use_indian_grouping_and_words():
+    assert [_money(Decimal(v), "INR") for v in ("0", "999.5", "1000", "123456.78", "12345678")] == [
+        "₹0.00", "₹999.50", "₹1,000.00", "₹1,23,456.78", "₹1,23,45,678.00"]
+    assert _rupees_in_words(Decimal("1")) == "One Rupee Only"
+    assert _rupees_in_words(Decimal("10100020.05")) == "One Crore One Lakh Twenty Rupees and Five Paise Only"
+    assert _rupees_in_words(Decimal("1915")) == "One Thousand Nine Hundred Fifteen Rupees Only"
+
+
+def test_table_heading_once_per_page_and_very_long_name_still_renders():
+    text = [page.extract_text() for page in PdfReader(BytesIO(render_invoice(committed_sale(count=14)))).pages]
+    assert len(text) > 1 and all(page.count("Qty") <= 1 for page in text)
+    huge = dict(name="Cotton fabric " * 400, quantity=2, unit_price="50.00", discount="0.00", line_total="100.00")
+    assert len(PdfReader(BytesIO(render_invoice(committed_sale(count=1, items=(huge,))))).pages) > 1
+
+
+def test_indic_word_with_punctuation_never_changes_font_inside():
+    paragraph = _text("12-A, మార్కెట్ వీధి, (గాంధీ) 500gబియ్యం/चावल")
+    fonts = [(frag.text, frag.fontName) for frag in paragraph.frags]
+    assert ("వీధి,", "NotoSansTelugu") in fonts and ("(గాంధీ)", "NotoSansTelugu") in fonts
+    assert paragraph.getPlainText().endswith("500 g బియ్యం/ चावल")
 
 
 def test_pdf_retry_is_identical_and_associated_once(tmp_path):
@@ -74,7 +97,7 @@ def test_pdf_native_script_and_binary_whatsapp_replay():
     content = render_invoice(sale)
     page = PdfReader(BytesIO(content)).pages[0]
     text = page.extract_text()
-    for value in ("Textiles", "A & B <Market>", "SpeakSphere", "INR 95.00"):
+    for value in ("Textiles", "A & B <Market>", "SpeakSphere", "₹95.00"):
         assert value in text
     assert all(char not in text for char in ("\ufffd", "\u25a0"))
     assert any("NotoSansTelugu" in str(font.get_object()["/BaseFont"])

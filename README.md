@@ -12,7 +12,7 @@ It is made for shops that sell on udhaar (customer credit), take split cash and 
 - **Customer balances:** see what each customer owes and record repayments.
 - **Customers with the same name:** a phone number keeps two people called Ravi apart. The assistant asks which one before it records credit, and the owner can edit the number later.
 - **Credit limits:** the owner sets daily and monthly credit limits per customer. A sale over a limit waits for the owner's separate approval.
-- **PDF invoices:** download or share a basic invoice for each confirmed sale. It is not a certified GST invoice.
+- **Invoice when you need it:** a sale is saved without one. When a buyer asks, now or later, check the name to print, preview the invoice, and generate a PDF to download or share. It is not a certified GST invoice.
 - **Undo:** reverse the latest saved entry. The original record stays in the ledger.
 
 ### Stock
@@ -70,7 +70,7 @@ flowchart LR
     Candidate --> Review[Merchant review and confirmation]
     Review --> Commit[Atomic PostgreSQL posting]
     Commit --> Inventory[Inventory and dashboard]
-    Commit --> PDF[Basic PDF invoice]
+    Commit --> PDF[Basic PDF invoice, when asked]
 ```
 
 Missing facts lead to clarification of the same candidate. `ACCEPTED` means ready for confirmation; only `COMMITTED` changes the ledger. PDF failure leaves the committed sale intact and needs a retry.

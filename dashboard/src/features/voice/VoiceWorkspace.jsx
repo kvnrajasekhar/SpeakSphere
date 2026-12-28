@@ -16,6 +16,7 @@ import Badge from '../../components/common/Badge';
 import BrandMark from '../../components/common/BrandMark';
 import AgentAvatar from './AgentAvatar';
 import SaleReviewCard from './SaleReviewCard';
+import InvoiceActions from '../transactions/InvoiceActions';
 import StockReflectionCard from './StockReflectionCard';
 import ChatComposer from './ChatComposer';
 import PhotoMessage from './PhotoMessage';
@@ -37,11 +38,13 @@ export default function VoiceWorkspace({
   inventory = [],
   candidates = [],
   parties = [],
+  transactions = [],
   selectedCandidateId,
   onSelectCandidate,
   validationByCandidate,
   savedReceipt,
   onClearSavedReceipt,
+  onInvoiceCreated,
   getRequestId,
   onApproveException,
   onConfirmSale,
@@ -65,6 +68,8 @@ export default function VoiceWorkspace({
   const steps = visibleSteps(live.toolTraces, pending);
   const activeCandidate =
     pending.find((c) => c.candidate_id === selectedCandidateId) || pending[0] || null;
+  const savedSale = !activeCandidate && savedReceipt
+    && transactions.find((txn) => txn.txn_id === savedReceipt.transactionId && txn.intent === 'SALE_INVOICE');
   const activeRev = activeCandidate?.revision || activeCandidate?.snapshot_sha256 || '';
   const guidedFocusKey = activeCandidate ? `${activeCandidate.candidate_id}:${activeRev}` : '';
   const guidedFocusActive = Boolean(guidedFocusKey && guidedFocusKey !== dismissedFocusKey);
@@ -84,7 +89,7 @@ export default function VoiceWorkspace({
   useEffect(() => {
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     mobileBottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }, [live.transcripts.length, live.toolTraces.length, pending.length]);
+  }, [live.transcripts.length, live.toolTraces.length, pending.length, savedSale?.txn_id]);
 
   const latencyText =
     live.latency.status === 'interrupted'
@@ -126,11 +131,13 @@ export default function VoiceWorkspace({
                 candidateActions={candidateActions}
                 candidates={candidates}
                 parties={parties}
+                transactions={transactions}
                 selectedCandidateId={selectedCandidateId}
                 onSelectCandidate={onSelectCandidate}
                 validationByCandidate={validationByCandidate}
                 savedReceipt={savedReceipt}
                 onClearSavedReceipt={onClearSavedReceipt}
+                onInvoiceCreated={onInvoiceCreated}
                 getRequestId={getRequestId}
                 onApproveException={onApproveException}
                 onConfirmSale={onConfirmSale}
@@ -301,6 +308,18 @@ export default function VoiceWorkspace({
                 </div>
               )}
 
+              {savedSale && (
+                <div className="bg-surface border border-stoneBorder rounded-2xl p-3.5 space-y-2 ss-msg-enter">
+                  <div className="flex items-center justify-between gap-2 text-sm font-semibold text-ink">
+                    <span className="min-w-0 break-words">{t.review.statusSaved}: {savedSale.party_name}</span>
+                    <span className="shrink-0 tabular-nums">{formatInr(savedSale.total_minor / 100, language)}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <InvoiceActions key={savedSale.txn_id} txn={savedSale} onCreated={onInvoiceCreated} language={language} t={t} />
+                  </div>
+                </div>
+              )}
+
               <div ref={mobileBottomRef} />
             </div>
 
@@ -346,6 +365,7 @@ export default function VoiceWorkspace({
                             candidateId: activeCandidate.candidate_id,
                             revision: activeRev,
                             snapshot: activeSnap,
+                            stockWarnings: activeCandidate.stock_warnings || [],
                           });
                         } finally {
                           setMobileBannerBusy(false);
@@ -629,11 +649,13 @@ export default function VoiceWorkspace({
               candidateActions={candidateActions}
               candidates={candidates}
               parties={parties}
+              transactions={transactions}
               selectedCandidateId={selectedCandidateId}
               onSelectCandidate={onSelectCandidate}
               validationByCandidate={validationByCandidate}
               savedReceipt={savedReceipt}
               onClearSavedReceipt={onClearSavedReceipt}
+              onInvoiceCreated={onInvoiceCreated}
               getRequestId={getRequestId}
               onApproveException={onApproveException}
               onConfirmSale={onConfirmSale}

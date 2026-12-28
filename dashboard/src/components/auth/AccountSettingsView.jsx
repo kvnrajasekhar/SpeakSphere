@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Check, LogOut } from 'lucide-react';
 import CreditLimitsForm from './CreditLimitsForm';
+import ShopAddressForm from './ShopAddressForm';
 import {
   LAUNCH_LANGUAGES,
   SCRIPT_BY_LANGUAGE,
@@ -185,6 +186,8 @@ export default function AccountSettingsView({
           </div>
         </form>
       </div>
+
+      <ShopAddressForm t={t} />
 
       <CreditLimitsForm t={t} />
 

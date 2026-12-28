@@ -1,4 +1,5 @@
 """Owner-only approval and recovery APIs; no model-supplied actor identity."""
+import logging
 from typing import Literal, Any
 from uuid import UUID
 from datetime import datetime, timezone
@@ -13,6 +14,7 @@ from app.services import ledger as rules
 from app.services import reversal, postgres_ledger, invoice_worker
 from app.services.confirmation import AuthenticatedMerchant, ConfirmationError, PostingResult, get_confirmation_service
 
+logger=logging.getLogger(__name__)
 router=APIRouter(prefix='/workflow',dependencies=[Depends(dashboard_identity)])
 
 class CandidateRevision(BaseModel):
@@ -206,6 +208,31 @@ def download_invoice_pdf(
         media_type='application/pdf',
         headers={'Content-Disposition': f'inline; filename="{filename}"'},
     )
+
+
+class InvoiceRequest(BaseModel):
+    model_config = {'extra':'forbid'}
+    buyer_name: str = Field(min_length=1,max_length=150,pattern=r'.*\S.*')
+
+
+@router.post('/invoices/{transaction_id}')
+def create_invoice(
+    transaction_id: UUID,
+    payload: InvoiceRequest,
+    identity: SessionIdentity = Depends(dashboard_identity),
+):
+    try:
+        postgres_ledger.create_invoice(identity.merchant_id, transaction_id, payload.buyer_name.strip())
+    except rules.LedgerError as exc:
+        missing = isinstance(exc, postgres_ledger.TransactionNotFoundError)
+        raise HTTPException(404 if missing else 409, str(exc)) from None
+    except psycopg.Error as exc:
+        raise conflict(exc, 'Invoice could not be created') from None
+    try:
+        invoice_worker.claim_and_process_invoices(identity.merchant_id, limit=10)
+    except Exception as exc:  # The number is saved; the PDF is retried on download.
+        logger.warning('Invoice PDF requires retry (%s)', type(exc).__name__)
+    return invoice_worker.get_invoice_artifact_status(identity.merchant_id, str(transaction_id))
 
 
 @router.post('/invoices/{transaction_id}/retry')

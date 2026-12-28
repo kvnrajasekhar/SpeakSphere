@@ -76,6 +76,27 @@ def set_credit_limits(merchant_id, daily, monthly, *, db=None):
     return {"daily": daily, "monthly": monthly}
 
 
+def _shop_address(merchant):
+    saved = merchant["tax_address"]
+    address = saved.get("address") if isinstance(saved, dict) else None
+    return address if isinstance(address, str) else None
+
+
+def get_shop_address(merchant_id, *, db=None):
+    with (db or get_db()).transaction(merchant_id) as conn:
+        return {"address": _shop_address(_merchant(conn, merchant_id))}
+
+
+def set_shop_address(merchant_id, address, *, db=None):
+    with (db or get_db()).transaction(merchant_id) as conn:
+        saved = _merchant(conn, merchant_id, merchant_id, True)["tax_address"]
+        conn.execute(
+            "UPDATE merchants SET tax_address=%s WHERE id=%s",
+            (Jsonb({**(saved if isinstance(saved, dict) else {}), "address": address}), merchant_id),
+        )
+    return {"address": address}
+
+
 def _source(
     conn, merchant, event_id, channel="WHATSAPP", message_type="text", payload=None
 ):
@@ -816,57 +837,9 @@ def _confirm_and_commit(
             "UPDATE transaction_candidates SET posting_status='POSTED' WHERE merchant_id=%s AND id=%s",
             (merchant_id, candidate_id),
         )
-        if plan.kind == "sale":
-            tax_address = merchant.get("tax_address")
-            address = tax_address.get("address") if isinstance(tax_address, dict) else None
-            number = conn.execute(
-                "UPDATE merchants SET next_invoice_number=next_invoice_number+1 WHERE id=%s RETURNING invoice_number_prefix,next_invoice_number-1 AS n",
-                (merchant_id,),
-            ).fetchone()
-            conn.execute(
-                """INSERT INTO invoices(merchant_id,transaction_id,invoice_number,invoice_date,currency,
-                merchant_snapshot,buyer_snapshot,items_snapshot,subtotal,tax_amount,discount_amount,total_amount,amount_paid,amount_due)
-                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                (
-                    merchant_id,
-                    tid,
-                    (
-                        invoice_number
-                        or f"{number['invoice_number_prefix']}-{number['n']:06d}"
-                    ),
-                    plan.business_date,
-                    snap.currency,
-                    Jsonb({
-                        "business_name": merchant["business_name"],
-                        "address": address if isinstance(address, str) else None,
-                    }),
-                    Jsonb(
-                        {
-                            "display_name": (
-                                party["display_name"] if party else plan.party_name or "Cash customer"
-                            )
-                        }
-                    ),
-                    Jsonb(
-                        [
-                            {
-                                "name": _invoice_item_name(l, products[index]),
-                                "quantity": str(l.quantity),
-                                "unit": l.unit or "pieces",
-                                "unit_price": str(l.unit_price),
-                                "line_total": str(l.line_total),
-                            }
-                            for index, l in enumerate(plan.lines)
-                        ]
-                    ),
-                    subtotal,
-                    plan.tax,
-                    plan.discount,
-                    plan.total,
-                    plan.received,
-                    plan.credit,
-                ),
-            )
+        if plan.kind == "sale" and invoice_number:
+            # Imported history keeps its own number. A new sale gets one only when the owner asks for an invoice.
+            _insert_invoice(conn, merchant, row, plan.party_name or "Cash customer", invoice_number)
         # Force DB deferred checks before building a successful API result.
         from app.services.firestore_projection import enqueue
         enqueue(conn, merchant_id, f"merchants/{merchant_id}/live_previews/{candidate_id}",
@@ -896,6 +869,67 @@ def _confirm_and_commit(
             ),
         )
         return result
+
+
+def _insert_invoice(conn, merchant, sale, buyer_name, invoice_number=None):
+    """Freeze a saved sale as an invoice. The database then queues its PDF."""
+    number = conn.execute(
+        "UPDATE merchants SET next_invoice_number=next_invoice_number+1 WHERE id=%s RETURNING invoice_number_prefix,next_invoice_number-1 AS n",
+        (merchant["id"],),
+    ).fetchone()
+    saved = _transaction_read(conn, merchant["id"], sale)
+    conn.execute(
+        """INSERT INTO invoices(merchant_id,transaction_id,invoice_number,invoice_date,currency,
+        merchant_snapshot,buyer_snapshot,items_snapshot,subtotal,tax_amount,discount_amount,total_amount,amount_paid,amount_due)
+        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (
+            merchant["id"],
+            sale["id"],
+            invoice_number or f"{number['invoice_number_prefix']}-{number['n']:06d}",
+            sale["business_date"],
+            sale["currency"],
+            Jsonb({
+                "business_name": merchant["business_name"],
+                "address": _shop_address(merchant),
+                "phone": merchant["phone_e164"],
+            }),
+            Jsonb({"display_name": buyer_name, "phone": saved["party_phone"]}),
+            Jsonb([
+                {
+                    "name": item["item_name"],
+                    "quantity": f"{item['quantity'].normalize():f}",
+                    "unit": item["unit"],
+                    "unit_price": str(item["unit_price"]),
+                    "line_total": str(item["subtotal"]),
+                }
+                for item in saved["line_items"]
+            ]),
+            sale["subtotal"],
+            sale["tax_amount"],
+            sale["discount_amount"],
+            sale["total_amount"],
+            sale["amount_paid"],
+            sale["credit_amount"],
+        ),
+    )
+
+
+def create_invoice(merchant_id, txn_id, buyer_name, *, db=None):
+    """Number a saved sale once. A repeated request keeps the first number and the first name."""
+    with (db or get_db()).transaction(merchant_id) as conn:
+        merchant = _merchant(conn, merchant_id, merchant_id, True)
+        sale = conn.execute(
+            "SELECT * FROM transactions WHERE merchant_id=%s AND id=%s AND intent='SALE_INVOICE'",
+            (merchant_id, UUID(str(txn_id))),
+        ).fetchone()
+        if not sale:
+            raise TransactionNotFoundError("Sale unavailable for this merchant")
+        saved = _transaction_read(conn, merchant_id, sale)
+        if saved["invoice_number"]:
+            return
+        if saved["undone"]:
+            raise rules.InvalidStateError("An undone sale cannot get an invoice")
+        _insert_invoice(conn, merchant, sale, buyer_name)
 
 
 def confirm_and_commit(merchant_id, candidate_id, **kwargs):
@@ -983,16 +1017,18 @@ def _transaction_read(conn, merchant_id, row):
             (merchant_id, row["party_id"]),
         ).fetchone()
         if row["party_id"]
-        else conn.execute(
-            """SELECT buyer_snapshot->>'display_name' AS display_name,NULL AS phone_e164 FROM invoices
-            WHERE merchant_id=%s AND transaction_id=%s""",
-            (merchant_id, tid),
-        ).fetchone()
+        else None
     )
     source = conn.execute(
-        """SELECT w.external_message_id FROM transaction_candidates c JOIN workflow_messages w
+        """SELECT w.external_message_id,c.extracted_snapshot->>'buyer_name' AS buyer_name,
+        c.extracted_snapshot->>'buyer_phone' AS buyer_phone FROM transaction_candidates c JOIN workflow_messages w
         ON w.merchant_id=c.merchant_id AND w.id=c.source_message_id WHERE c.merchant_id=%s AND c.id=%s""",
         (merchant_id, row["candidate_id"]),
+    ).fetchone()
+    invoice = conn.execute(
+        """SELECT (SELECT invoice_number FROM invoices WHERE merchant_id=%s AND transaction_id=%s) AS number,
+        EXISTS(SELECT 1 FROM transactions WHERE merchant_id=%s AND reversal_of_id=%s) AS undone""",
+        (merchant_id, tid, merchant_id, tid),
     ).fetchone()
     return {
         "txn_id": str(tid),
@@ -1009,8 +1045,11 @@ def _transaction_read(conn, merchant_id, row):
         "received_minor": rules.to_minor(row["amount_paid"]),
         "credit_minor": rules.to_minor(row["credit_amount"]),
         "tax_minor": rules.to_minor(row["tax_amount"]),
-        "party_name": party["display_name"] if party else "Cash customer",
-        "party_phone": party["phone_e164"] if party else None,
+        "discount_minor": rules.to_minor(row["discount_amount"]),
+        "invoice_number": invoice["number"],
+        "undone": invoice["undone"],
+        "party_name": party["display_name"] if party else source["buyer_name"] or "Cash customer",
+        "party_phone": party["phone_e164"] if party else source["buyer_phone"],
         "party_id": str(row["party_id"]) if row["party_id"] else None,
         "committed_at": row["committed_at"],
         "line_items": [

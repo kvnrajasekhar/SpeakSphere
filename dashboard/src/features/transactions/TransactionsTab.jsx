@@ -1,15 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Download,
   RotateCcw,
   Search,
-  Share2,
   ShieldAlert,
 } from 'lucide-react';
 import Badge from '../../components/common/Badge';
 import CounterpartyUdhaar from '../overview/CounterpartyUdhaar';
 import RiskAlerts from '../overview/RiskAlerts';
-import { fetchInvoicePdfBlob } from '../../api/dashboardApi';
+import InvoiceActions from './InvoiceActions';
 import { formatInr, formatTemplate } from '../../i18n/translations';
 
 export default function TransactionsTab({
@@ -17,7 +15,7 @@ export default function TransactionsTab({
   transactions = [],
   candidates = [],
   parties = [],
-  onPartySaved,
+  onDataChanged,
   validationByCandidate = {},
   onApproveException,
   onCancelDraft,
@@ -61,7 +59,6 @@ export default function TransactionsTab({
   const [busyTxnId, setBusyTxnId] = useState('');
   const [stagedUndo, setStagedUndo] = useState(null); // { txnId, candidateId, revision, requestId, candidate }
   const [undoError, setUndoError] = useState('');
-  const [pdfMessage, setPdfMessage] = useState('');
 
   const pendingDrafts = candidates.filter(
     (c) => ['PENDING_CONFIRMATION', 'NEEDS_REVIEW'].includes(c.posting_status)
@@ -89,50 +86,6 @@ export default function TransactionsTab({
         .some((field) => String(field).toLowerCase().includes(q))
     );
   }, [transactions, searchQuery, showInventoryEntries]);
-
-  const handleDownloadPdf = async (txnId) => {
-    setBusyTxnId(txnId);
-    setPdfMessage('');
-    try {
-      const { blob, filename } = await fetchInvoicePdfBlob(txnId);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch {
-      setPdfMessage(t.review.invoiceFailed);
-    } finally {
-      setBusyTxnId('');
-    }
-  };
-
-  const handleSharePdf = async (txnId) => {
-    setBusyTxnId(txnId);
-    setPdfMessage('');
-    try {
-      const { blob, filename } = await fetchInvoicePdfBlob(txnId);
-      const file = new File([blob], filename, { type: 'application/pdf' });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          title: filename,
-          text: t.activity.statusCommitted,
-          files: [file],
-        });
-      } else {
-        setPdfMessage(t.review.shareUnsupported);
-      }
-    } catch (err) {
-      if (err?.name !== 'AbortError') {
-        setPdfMessage(t.review.shareUnsupported);
-      }
-    } finally {
-      setBusyTxnId('');
-    }
-  };
 
   const handleStartUndo = async (txnId) => {
     setUndoError('');
@@ -380,12 +333,6 @@ export default function TransactionsTab({
           </label>
         </div>
 
-        {pdfMessage && (
-          <p role="status" className="text-sm text-[#92400E] bg-[#FEF3C7] border border-[#FCD34D] rounded-lg px-4 py-2.5">
-            {pdfMessage}
-          </p>
-        )}
-
         {undoError && (
           <p role="alert" className="text-sm text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] rounded-lg px-4 py-2.5">
             {undoError}
@@ -451,27 +398,7 @@ export default function TransactionsTab({
 
                   <div className="pt-3 border-t border-stoneBorder flex flex-wrap items-center gap-2">
                     {txn.intent === 'SALE_INVOICE' && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={busyTxnId === txn.txn_id}
-                          onClick={() => handleDownloadPdf(txn.txn_id)}
-                          className="min-h-[44px] px-3.5 py-2 rounded-lg border border-stoneBorder bg-surface hover:bg-surfaceHover text-ink text-sm font-medium inline-flex items-center gap-2 disabled:opacity-50"
-                        >
-                          <Download className="w-4 h-4 text-tealBrand" aria-hidden="true" />
-                          <span>{t.activity.invoiceBtn}</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={busyTxnId === txn.txn_id}
-                          onClick={() => handleSharePdf(txn.txn_id)}
-                          className="min-h-[44px] px-3.5 py-2 rounded-lg border border-stoneBorder bg-surface hover:bg-surfaceHover text-ink text-sm font-medium inline-flex items-center gap-2 disabled:opacity-50"
-                        >
-                          <Share2 className="w-4 h-4 text-tealBrand" aria-hidden="true" />
-                          <span>{t.activity.shareBtn}</span>
-                        </button>
-                      </>
+                      <InvoiceActions txn={txn} onCreated={onDataChanged} language={language} t={t} />
                     )}
 
                     {isLatestSale && !isUndoingThis && (
@@ -539,7 +466,7 @@ export default function TransactionsTab({
 
       <aside className="lg:col-span-1 space-y-6">
         <RiskAlerts refreshKey={dataVersion} language={language} t={t} />
-        <CounterpartyUdhaar parties={parties} onSaved={onPartySaved} language={language} t={t} />
+        <CounterpartyUdhaar parties={parties} onSaved={onDataChanged} language={language} t={t} />
       </aside>
     </div>
   );

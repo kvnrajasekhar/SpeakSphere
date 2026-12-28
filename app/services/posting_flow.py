@@ -26,6 +26,8 @@ def generate_posting_document(merchant, posting):
             raise ValueError("Committed transaction unavailable")
         if tx.get("intent") != "SALE_INVOICE":
             return {"status": "NOT_APPLICABLE"}
+        if settings.DATABASE_BACKEND == "postgres" and not tx.get("invoice_number"):
+            return {"status": "NOT_REQUESTED"}
         if _invoice_service is None:
             if settings.INVOICE_LOCAL_ROOT:
                 store = LocalArtifactStore(settings.INVOICE_LOCAL_ROOT)

@@ -134,6 +134,28 @@ def set_credit_limits(payload: CreditLimits, identity: SessionIdentity = Depends
         raise unavailable(logger, "dashboard.credit_limits_save", exc, "Unable to save credit limits") from None
 
 
+class ShopAddress(BaseModel):
+    """Printed on invoices. Empty leaves the line out."""
+    model_config = {"extra": "forbid", "str_strip_whitespace": True}
+    address: str = Field(max_length=200)
+
+
+@router.get("/shop-address", summary="Get the Shop Address Printed on Invoices")
+def get_shop_address(identity: SessionIdentity = Depends(dashboard_identity)):
+    try:
+        return ledger.get_shop_address(identity.merchant_id)
+    except Exception as exc:
+        raise unavailable(logger, "dashboard.shop_address", exc, "Unable to load the shop address") from None
+
+
+@router.post("/shop-address", summary="Set the Shop Address Printed on Invoices")
+def set_shop_address(payload: ShopAddress, identity: SessionIdentity = Depends(dashboard_identity)):
+    try:
+        return ledger.set_shop_address(identity.merchant_id, payload.address)
+    except Exception as exc:
+        raise unavailable(logger, "dashboard.shop_address_save", exc, "Unable to save the shop address") from None
+
+
 class ExplainRiskRequest(BaseModel):
     model_config = {"extra": "forbid"}
     language: Literal["en", "te", "hi"] = "en"
