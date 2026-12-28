@@ -33,6 +33,28 @@ export async function fetchParties(merchantId) {
   }
 }
 
+export async function fetchRiskAlerts() {
+  try {
+    const { data } = await apiClient.get('/api/v1/dashboard/risk-alerts');
+    return Array.isArray(data) ? data : [];
+  } catch (err) {
+    throw toApiError(err, 'Unable to load alerts.');
+  }
+}
+
+export async function explainRiskAlerts(language) {
+  try {
+    const { data } = await apiClient.post(
+      '/api/v1/dashboard/risk-alerts/explain',
+      { language },
+      { timeout: 65000 }
+    );
+    return data;
+  } catch (err) {
+    throw toApiError(err, 'Explanation unavailable.');
+  }
+}
+
 export async function fetchTransactions(merchantId, opts = 50) {
   const { limit = 50, offset = 0, search = '' } =
     typeof opts === 'number' ? { limit: opts } : opts || {};

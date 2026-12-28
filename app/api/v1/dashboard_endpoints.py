@@ -93,6 +93,33 @@ def get_dashboard_parties(
         raise unavailable(logger, "dashboard.parties", exc, "Dashboard operation failed") from None
 
 
+class ExplainRiskRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    language: Literal["en", "te", "hi"] = "en"
+
+
+@router.get("/risk-alerts", summary="Credit, Below-Cost and Duplicate Alerts")
+def get_risk_alerts(identity: SessionIdentity = Depends(dashboard_identity)):
+    """Alerts calculated from the ledger. No model call."""
+    from app.services import risk_analyst
+    try:
+        return _to_json_compatible(risk_analyst.risk_alerts(identity.merchant_id))
+    except Exception as exc:
+        raise unavailable(logger, "dashboard.risk_alerts", exc, "Unable to load alerts") from None
+
+
+@router.post("/risk-alerts/explain", summary="Explain Current Alerts with Gemini 4 Carbon")
+def explain_risk_alerts(payload: ExplainRiskRequest, identity: SessionIdentity = Depends(dashboard_identity)):
+    from app.services import risk_analyst
+    try:
+        alerts = risk_analyst.risk_alerts(identity.merchant_id)
+        if not alerts:
+            return {"model": None, "summary": "", "alerts": {}}
+        return risk_analyst.explain(alerts, payload.language)
+    except Exception as exc:
+        raise unavailable(logger, "dashboard.risk_explain", exc, "Explanation unavailable") from None
+
+
 @router.get("/transactions", summary="List Committed Transactions")
 def get_dashboard_transactions(
     merchant_id: Optional[str] = Query(None),

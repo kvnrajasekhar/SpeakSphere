@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import Badge from '../../components/common/Badge';
 import CounterpartyUdhaar from '../overview/CounterpartyUdhaar';
+import RiskAlerts from '../overview/RiskAlerts';
 import { fetchInvoicePdfBlob } from '../../api/dashboardApi';
 import { formatInr, formatTemplate } from '../../i18n/translations';
 
@@ -533,7 +534,8 @@ export default function TransactionsTab({
         )}
       </div>
 
-      <aside className="lg:col-span-1">
+      <aside className="lg:col-span-1 space-y-6">
+        <RiskAlerts refreshKey={`${transactions[0]?.txn_id}:${parties.length}`} language={language} t={t} />
         <CounterpartyUdhaar parties={parties} language={language} t={t} />
       </aside>
     </div>

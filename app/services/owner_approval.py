@@ -12,8 +12,10 @@ from app.services.firestore_projection import enqueue
 def policy_reasons(plan, snapshot, products, party, balance):
     reasons=[]
     if plan.kind!='sale': return reasons
-    if party and party['credit_limit'] is not None and balance+plan.credit>party['credit_limit']:
-        reasons.append(f"CREDIT_LIMIT: outstanding {balance} + credit {plan.credit} > limit {party['credit_limit']}")
+    limit = rules.credit_limit_or_default(party['credit_limit'] if party else None)
+    if plan.credit > 0 and balance + plan.credit > limit:
+        # to_money keeps this text, and its approval digest, the same before and after the customer is created.
+        reasons.append(f"CREDIT_LIMIT: outstanding {rules.to_money(balance)} + credit {plan.credit} > limit {limit}")
     gross=sum((line.line_total for line in plan.lines),Decimal(0))
     line_discounts = []
     for line, item in zip(plan.lines, snapshot.items):

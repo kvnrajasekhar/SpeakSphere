@@ -107,7 +107,7 @@ def test_queue_capacity_and_real_adk_lifecycle(monkeypatch):
         for _ in range(64): agent.queue.send_content(types.Content(parts=[types.Part(text='test')]))
         with pytest.raises(asyncio.QueueFull): agent.queue.send_content(types.Content(parts=[]))
         assert {tool.__name__ for tool in agent.agent.tools} == {
-            'resolve_or_stage_item','validate_split_payment_and_credit','commit_transaction','revert_transaction','inventory', 'create_inventory_item', 'edit_inventory_item'}
+            'resolve_or_stage_item','validate_split_payment_and_credit','commit_transaction','revert_transaction','inventory', 'create_inventory_item', 'edit_inventory_item', 'business_brief'}
         await agent.close()
         assert agent.queue.closed
     asyncio.run(check())

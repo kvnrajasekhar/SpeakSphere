@@ -976,7 +976,7 @@ def list_parties(merchant_id, *, db=None):
                 "display_name": r["display_name"],
                 "phone": r["phone_e164"],
                 "current_udhaar_balance": r["udhaar_balance"],
-                "credit_limit": r["credit_limit"],
+                "credit_limit": rules.credit_limit_or_default(r["credit_limit"]),
             }
             for r in rows
         ]
@@ -987,7 +987,7 @@ def get_party_balance(merchant_id, party_id, *, db=None):
     row = next((r for r in rows if r["party_id"] == party_id), None)
     if not row:
         raise rules.PartyNotFoundError("Party unavailable")
-    limit = row["credit_limit"] or Decimal(0)
+    limit = row["credit_limit"]
     return rules.PartyBalance(
         party_id=party_id,
         display_name=row["display_name"],

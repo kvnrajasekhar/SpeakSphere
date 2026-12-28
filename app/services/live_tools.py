@@ -223,9 +223,33 @@ class LiveTools:
         try:
             rows = await run_in_threadpool(ledger.get_inventory, self.merchant_id)
             return {'items': json.loads(json.dumps([vars(r) for r in rows[:100]], default=str)),
-                    'low_stock': json.loads(json.dumps([vars(r) for r in rows[:100] if r.below_reorder_level], default=str))}
+                    'low_stock': json.loads(json.dumps([vars(r) for r in rows if r.below_reorder_level][:100], default=str))}
         finally:
             await self.emit({'type': 'tool_trace', 'tool': 'inventory', 'phase': 'finished',
+                'duration_ms': round((perf_counter() - started) * 1000, 2)})
+
+    async def business_brief(self) -> dict:
+        """Read today's business totals and the items to restock for a spoken summary. Never modifies anything."""
+        started = perf_counter()
+        await self.emit({'type': 'tool_trace', 'tool': 'business_brief', 'phase': 'started'})
+        try:
+            day = await run_in_threadpool(ledger.get_daily_summary, self.merchant_id)
+            rows = await run_in_threadpool(ledger.get_inventory, self.merchant_id)
+            restock = sorted((r for r in rows if r.below_reorder_level or r.current_stock < 0),
+                             key=lambda r: r.current_stock - r.reorder_level)
+            return {
+                'sales_count': day.sales_count, 'sales_total': str(day.sales_total),
+                # Collections are already inside the cash, UPI and bank totals.
+                'money_received': str(day.cash_received + day.upi_received + day.bank_received),
+                'cash': str(day.cash_received), 'upi': str(day.upi_received), 'bank': str(day.bank_received),
+                'credit_given': str(day.credit_extended),
+                'total_customers_owe': str(day.total_receivables_outstanding),
+                'restock_count': len(restock),
+                'restock': [{'item': r.item_name, 'brand': r.variant_label, 'unit': r.unit,
+                             'stock': str(r.current_stock), 'reorder_level': str(r.reorder_level)} for r in restock[:5]],
+            }
+        finally:
+            await self.emit({'type': 'tool_trace', 'tool': 'business_brief', 'phase': 'finished',
                 'duration_ms': round((perf_counter() - started) * 1000, 2)})
 
     async def edit_inventory_item(self, variant_id: str, revision: str, request_id: str, changes_json: str) -> dict:

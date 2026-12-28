@@ -257,6 +257,14 @@ class DailySummary(BaseModel):
 # Money / quantity helpers (no float arithmetic on money)
 # ==============================================================================
 
+DEFAULT_CREDIT_LIMIT = Decimal("50000.00")
+
+
+def credit_limit_or_default(limit: Optional[Decimal]) -> Decimal:
+    """Customers created during a sale have no saved limit; they get the default."""
+    return DEFAULT_CREDIT_LIMIT if limit is None else limit
+
+
 def to_money(value: Any) -> Decimal:
     """Convert a float/str/int/Decimal to a 2-dp Decimal (ROUND_HALF_UP). Floats go via str()."""
     try:
